@@ -33,4 +33,7 @@ assert(view.includes("reports/example.html"));
 assert(view.includes("证明待核"));
 assert(!view.includes("<分组>"));
 assert(!shell.winterDetail({...row,idx:"PSMWIN2"}).includes("reports/example.html"));
+const closed=shell.winterDetail({...row,channel:"email",closed:true,expired:true});
+assert(closed.includes("已停止招聘"));
+assert(!closed.includes("邮件参考稿"));
 console.log("PASS: review text, remote camp, stable resource ID, escaping");

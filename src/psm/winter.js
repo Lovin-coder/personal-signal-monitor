@@ -23,11 +23,12 @@ function winterInit(){
   for(const r of rows){
     r.rev=r.idx;
     r.format=winterFormat(r);
-    r.expired=!!r.due && Date.parse(r.due)<=cutoff;
+    r.expired=!!r.closed || (!!r.due && Date.parse(r.due)<=cutoff);
     r.days=r.due?Math.ceil((Date.parse(r.due)-cutoff)/86400000):null;
     r.bucket=r.channel==='dm'?'dmLead':r.channel;
     r.deadline=r.due?(r.expired?'已截止 · ':'截止 ')+r.due.slice(0,10)+
       (r.due.includes('T23:59:59')?'':' '+r.due.slice(11,16)):'未见截止时间';
+    if(r.closed)r.deadline='已停止招聘';
     r.search=[...r.codes,r.title,r.summary,r.name,r.loc,r.site,r.entry,r.source,r.locator,r.format.label,
       r.label,r.deadline,...Object.values(r.extra)].join(' ').toLowerCase();
     r.jd={status:r.deadline};
@@ -141,14 +142,15 @@ function winterDetail(r){
     '</span><span class="pill">'+esc(r.label)+(r.site?' · '+esc(r.site):'')+'</span></div>'+
     '<div class="jobtitle"><h2>'+esc(r.name)+'</h2></div>';
   if(get(r.idx).state==='本人已投')h+='<p class="infobox">本人已标记投递，请避免重复申请。</p>';
-  if(r.expired)h+='<p class="holdmsg">所列时间已过，仅供留档。补录以新公告为准。</p>';
+  if(r.closed)h+='<p class="holdmsg">本岗位已停止招聘，保留原审核意见和投递记录。</p>';
+  else if(r.expired)h+='<p class="holdmsg">所列时间已过，仅供留档。补录以新公告为准。</p>';
   h+='<section class="lookup"><div class="bar"><div class="sourcehead">';
   if(r.entry)h+=openLink(r.entry,r.expired?'回看原页面 ↗':label,'button sourcelink')+cp('url','复制链接');
   if(r.source&&r.source!==r.entry)h+=openLink(r.source,'原始来源 ↗','button');
   const local=winterProfile.resources?.[r.idx];
   if(local)h+=openLink(local.href,local.label,'button');
   h+='</div><strong class="tag '+(r.expired?'hold':r.due&&r.days<=7?'urgent':'')+'">'+
-    esc(r.deadline)+'</strong></div><p>'+esc(x.method||method)+'</p>';
+    esc(r.deadline)+'</strong></div><p>'+esc(r.closed?'如有重新开放，以最新招募信息为准。':x.method||method)+'</p>';
   if(r.locator)h+='<p>'+esc(r.locator)+'</p>';
   if(r.source.includes('xiaohongshu.com/explore/')){
     h+='<div class="clue"><p>'+esc(words.lookup)+'</p><div class="row">'+cp('lookup','复制检索词')+

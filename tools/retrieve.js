@@ -16,7 +16,7 @@
     const bytes=utf8(JSON.stringify(req));
     if(bytes.length>18000)throw Error("PSM input too large");
     const cmd="$OutputEncoding=[Text.UTF8Encoding]::new($false);[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('"+b64(bytes)+"')) | python -B -X utf8 personal-signal-monitor/run_psm.py retrieval rpc";
-    const r=await io.exec_command({cmd,max_output_tokens:30000});
+    const r=await io.exec_command({cmd,max_output_tokens:30000,yield_time_ms:30000});
     if(r.exit_code!==0)throw Error("PSM gate unavailable. Stop MCP requests and report the gap.");
     return JSON.parse(r.output);
   }
@@ -25,15 +25,108 @@
     .replace(/\S+@\S+|1[3-9]\d{9}/g,'[略]').slice(0,n);
   const publicURL=u=>/^https?:\/\//i.test(u||'')&&!/[@\s]|token|session|signature|api[-_]?key|secret|cookie|password|bearer/i.test(u)?u:'';
   const ident=id=>/^[a-zA-Z0-9_.:-]{1,90}$/.test(String(id||''))?String(id):'';
+  // The host's isolated JS runtime has no crypto, TextEncoder or node:crypto.
+  // SHA-256 over UTF-8, before excerpting. Only the digest crosses the RPC.
+  function sha256(value) {
+    const k=[
+      0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+      0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+      0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+      0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+      0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+      0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+      0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+      0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2];
+    const h=[0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];
+    let bytes=utf8(value);
+    const bits=bytes.length*8;
+    bytes+='\x80';
+    while(bytes.length%64!==56)bytes+='\x00';
+    for(let i=7;i>=0;i--)bytes+=String.fromCharCode(Math.floor(bits/2**(8*i))&255);
+    const rot=(x,n)=>(x>>>n)|(x<<(32-n)), w=new Int32Array(64);
+    for(let pos=0;pos<bytes.length;pos+=64){
+      let [a,b,c,d,e,f,g,z]=h;
+      for(let i=0;i<64;i++){
+        if(i<16){
+          const j=pos+4*i;
+          w[i]=(bytes.charCodeAt(j)<<24)|(bytes.charCodeAt(j+1)<<16)|
+            (bytes.charCodeAt(j+2)<<8)|bytes.charCodeAt(j+3);
+        }else{
+          const x=w[i-15],y=w[i-2];
+          w[i]=w[i-16]+(rot(x,7)^rot(x,18)^(x>>>3))+w[i-7]+(rot(y,17)^rot(y,19)^(y>>>10));
+        }
+        const t1=z+(rot(e,6)^rot(e,11)^rot(e,25))+((e&f)^(~e&g))+k[i]+w[i];
+        const t2=(rot(a,2)^rot(a,13)^rot(a,22))+((a&b)^(a&c)^(b&c));
+        z=g;g=f;f=e;e=(d+t1)|0;d=c;c=b;b=a;a=(t1+t2)|0;
+      }
+      [a,b,c,d,e,f,g,z].forEach((x,i)=>{h[i]=(h[i]+x)|0});
+    }
+    return h.map(x=>(x>>>0).toString(16).padStart(8,'0')).join('');
+  }
+  function noteMeta(n,deep) {
+    if(typeof n.desc!=='string'||!n.desc.trim())return undefined;
+    const norm=s=>s.replace(/[\ud800-\udfff]/gu,'\ufffd').normalize('NFKC')
+      .replace(/[\u200b-\u200f\ufeff]/g,'').trim().replace(/\s+/gu,' ');
+    const title=norm(typeof n.title==='string'?n.title:''),body=norm(n.desc);
+    // Keep numbers, dates, +/- signs and question marks significant.
+    const core=s=>s.replace(/#[^#\n]{1,64}\[话题\]#/gu,' ')
+      .replace(/(?:\s+#[^\s#]{1,48}#?)+$/gu,'')
+      .replace(/[!,。；;、:~…]+/gu,' ').replace(/[.]+$/u,'').replace(/\s+/gu,' ').trim();
+    const excerpt=scrub(body,body.length+1);
+    const tail=Array.from(excerpt).slice(-240).join('');
+    const cues=excerpt.match(/(?:[二三四五六七八九\d]+编|更新|更正|补充|招满|截止|递补|签约|录用|offer|补招|停止招聘|撤回)[^。！？]{0,54}/gi)||[];
+    return {title_hash:sha256(title),body_hash:sha256(body),core_hash:sha256(JSON.stringify([core(title),core(body)])),
+      tail:excerpt.length>520?tail:'',cues:Array.from(cues.slice(-3).join(' / ')).slice(0,160).join(''),
+      long:body.length>520,deep:!!deep};
+  }
+  // Search APIs use snake_case, camelCase and PascalCase across endpoints.
+  // Project only public fields; author profiles and comment trees stay upstream.
+  function searchRow(src) {
+    const x=Object.create(null);
+    for (const [k,v] of Object.entries(src)) x[k.replace(/_/g,'').toLowerCase()]=v;
+    const first=(...vals)=>vals.find(v=>typeof v==='string'&&v.trim())?.trim();
+    const stamp=(...vals)=>vals.find(v=>
+      (typeof v==='string'||Number.isSafeInteger(v)) &&
+      /^(?:\d{9,10}|\d{12,13}|\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}:?\d{2})?)?)$/.test(String(v)));
+    const id=x.contentid??x.id;
+    return {
+      id:typeof id==='string'||Number.isSafeInteger(id)?String(id):'',
+      title:first(x.title),url:first(x.url,x.link),
+      summary:first(x.summary,x.contenttext,x.snippet,x.description,x.content,x.markdown),
+      published_at:stamp(x.publishedat,x.publishtime,x.publishedtime,x.publishdate),
+      created_at:stamp(x.createtime,x.createdat),edited_at:stamp(x.edittime,x.editedat,x.updatetime,x.updatedat),
+      date:stamp(x.date)
+    };
+  }
   function project(data) {
     const payload={items:[],comments:[],partial:!!data.partial};
     let remaining=14600;
     for (const sub of ['items','comments']){
-      for(const x of data[sub]||[]){
+      const rows=data[sub]||[];
+      for(const [index,x] of rows.entries()){
         const a={id:ident(x.id),date:typeof x.date==='number'?x.date:scrub(x.date,40)};
         if(sub==='items')Object.assign(a,{title:scrub(x.title,160),author:scrub(x.author,52),
           summary:scrub(x.summary),url:publicURL(x.url),comment_count:Number.isInteger(x.comment_count)?x.comment_count:undefined});
         else Object.assign(a,{parent_id:ident(x.parent_id),text:scrub(x.text,390)});
+        if(data.searchRows && sub==='items'){
+          Object.assign(a,{published_at:x.published_at,created_at:x.created_at,edited_at:x.edited_at,
+            date:x.date,date_kind:x.date!==undefined?'unspecified':undefined});
+          if(scrub(x.summary,521).length>520)a.summary_truncated=true;
+          // Share the existing RPC budget across results, including long CJK excerpts.
+          const share=Math.floor(remaining/(rows.length-index));
+          if(a.summary && utf8(JSON.stringify(a)).length+2>share){
+            const chars=Array.from(a.summary);
+            a.summary_truncated=true;
+            let low=0,high=chars.length;
+            while(low<high){
+              const mid=Math.ceil((low+high)/2);
+              a.summary=chars.slice(0,mid).join('');
+              if(utf8(JSON.stringify(a)).length+2<=share)low=mid;
+              else high=mid-1;
+            }
+            a.summary=chars.slice(0,low).join('');
+          }
+        }
         const cost=utf8(JSON.stringify(a)).length+2;
         if(cost>remaining){payload.partial=true;continue}
         remaining-=cost;payload[sub].push(a);
@@ -50,10 +143,31 @@
     return 'error';
   }
   function parse(s){try{return JSON.parse(s)}catch{return null}}
+  // Only inspect the outer error envelope. Never derive codes from article text.
+  const errorKinds=new Map();
+  for(const [kind,codes] of Object.entries({
+    error:'InvalidParameter InvalidParameter.DataInspection InvalidApiKey InvalidAccessKeyId.NotFound AccessDenied Forbidden NotFound ServiceUnavailable InternalError InternalServerError BadRequest DataInspectionFailed UnsupportedOperation ModelNotFound',
+    timeout:'408 504 RequestTimeout Timeout GatewayTimeout',
+    restricted:'429 30001 Throttling Throttling.RateQuota Throttling.RateLimit Throttling.AllocationQuota LimitExceeded TooManyRequests RateLimitExceeded',
+    quota:'Arrearage InsufficientBalance QuotaExceeded FreeTierOnly AllocationQuota.FreeTierOnly AllocationQuotaExceeded Throttling.RejectInArrearage'
+  }))for(const code of codes.split(' '))errorKinds.set(code,kind);
+  function providerError(p,r){
+    if(p!=='zhihu'&&p!=='bailian')return null;
+    const first=typeof r==='string'?r:r?.content?.find(c=>typeof c.text==='string')?.text;
+    const d=r?.structuredContent?.structuredContent??r?.structuredContent??parse(first);
+    const value=d?.error_code??d?.errorCode??d?.ErrorCode??d?.error?.code??d?.error?.Code??d?.code??d?.Code??
+                (/^[45]\d\d$/.test(d?.status)?d.status:undefined);
+    const badCode=value!=null&&!/^(?:0|200|ok|success|)$/i.test(String(value));
+    if(!badCode&&!r?.isError&&!d?.isError&&d?.success!==false&&!d?.error)return null;
+    const code=badCode&&(/^-?[0-9]{1,6}$/.test(String(value))||errorKinds.has(value))?String(value):undefined;
+    const status=['login','verification','restricted','timeout','quota','error'].includes(d?.error_kind)?
+      d.error_kind : errorKinds.get(code)||failure(d?.error?.message||d?.message||d?.Message||first||'');
+    return {status,error_code:code};
+  }
   function decode(p,t,args,r){
     const str=typeof r==='string'?r:(r?.content||[]).filter(a=>typeof a.text==='string').map(a=>a.text).join('\n');
     const d=r?.structuredContent?.structuredContent??r?.structuredContent??parse(str);
-    const data=d?.data??d;
+    const data=d?.data??d?.Data??d;
     const msg=d?.error?.message||d?.message||str;
     if(r?.isError||d?.isError||d?.success===false||d?.error||(!d&&/^(?:错误|Error|Internal Error|失败|❌|访问受限|安全验证|需要验证|请先登录|验证码|触发风控|登录失效|操作频繁|登录状态异常|未登录|已退出登录|登录已过期|登录过期)/i.test(str.trim())))
       return {status:failure(msg)};
@@ -83,7 +197,7 @@
         }
         if(count>comments.length)partial=true;
         if(!n.title&&!n.desc&&!(n.imageList||[]).length)return {status:failure(msg)};
-        return {status:partial?'partial':'success',partial,comments,items:[{id,title:n.title,author:n.user?.nickname,date:n.time,
+        return {status:partial?'partial':'success',partial,comments,note_meta:noteMeta(n,args.load_all_comments),items:[{id,title:n.title,author:n.user?.nickname,date:n.time,
           url:'https://www.xiaohongshu.com/explore/'+id,summary:n.desc,comment_count:count}]};
       }
       if(t==='check_login_status')return {status:/已登录|已登陆|logged in/i.test(str)&&!/未登录|not logged/i.test(str)?'success':failure(str)};
@@ -101,6 +215,15 @@
         return {url:found[1],title:first.split(' (http')[0],summary:x.slice(first.length)};
       }).filter(Boolean);
       return items.length?{status:'success',items,partial:items.length<chunks.length}:{status:'error'};
+    }
+    if(p==='zhihu'||p==='bailian'){
+      const rows=Array.isArray(data)?data:[data?.items,data?.Items,data?.pages,data?.Pages,
+        data?.results,data?.web,data?.documents].find(Array.isArray);
+      if(rows){
+        const items=rows.filter(x=>x&&typeof x==='object'&&!Array.isArray(x)).map(searchRow);
+        const partial=items.length!==rows.length||[data.has_more,data.hasMore,data.HasMore].includes(true);
+        return {status:partial?'partial':'success',partial,items,searchRows:true};
+      }
     }
     const arr=Array.isArray(data)?data:[data?.web,data?.results,data?.items,data?.documents].find(Array.isArray);
     if(arr)return {status:'success',items:arr.map(x=>({title:x.title,url:x.url||x.link,summary:x.description||x.snippet||x.content||x.markdown,date:x.date}))};
@@ -143,10 +266,15 @@
     let r,info;
     try {
       r=await fn(tool==='get_feed_detail'?{...args,xsec_token:handles.get(args.feed_id)}:args);
-      info=decode(provider,tool,args,r);
-    }catch(e){info={status:failure(e?.message||'')}}
+      info=providerError(provider,r)||decode(provider,tool,args,r);
+    }catch(e){
+      const code=e?.error_code??e?.error?.code??e?.status??e?.response?.status??e?.code;
+      info=providerError(provider,{isError:true,structuredContent:{code,message:e?.message}})||
+        {status:failure(e?.message||'')};
+    }
     const cost=usage(r);
-    const result=await rpc({op:'end',id:ticket.id,status:info.status,payload:project(info),...cost});
+    const result=await rpc({op:'end',id:ticket.id,status:info.status,error_code:info.error_code,
+      payload:project(info),note_meta:info.note_meta,...cost});
     // Never serialize raw responses or the note handles into history or cache.
     if(provider!=='xhs'&&options.onLive&&['success','partial'].includes(result.status))options.onLive(r);
     return {...result,...cost};
@@ -162,5 +290,7 @@
   const detail=(feed_id,deep=false)=>call('xhs','get_feed_detail',deep?
     {feed_id,load_all_comments:true,limit:20,click_more_replies:true,reply_limit:8,scroll_speed:'normal'}:
     {feed_id,load_all_comments:false});
-  return {call,search,detail,credit:(id,event)=>rpc({op:'credit',task,id,event}),status:()=>rpc({op:'status'})};
+  const plan=(candidates=[])=>rpc({op:'watch_plan',task,candidates:[...new Set(candidates)]});
+  const watch=(note,priority,reason,depth)=>rpc({op:'watch_set',task,note,priority,reason,depth});
+  return {call,search,detail,plan,watch,credit:(id,event)=>rpc({op:'credit',task,id,event}),status:()=>rpc({op:'status'})};
 })

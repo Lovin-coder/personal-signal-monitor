@@ -1,4 +1,5 @@
 """Redact public search excerpts before caching them. No network or filesystem IO."""
+from datetime import date, datetime, timedelta, timezone
 from html import unescape
 import ipaddress
 import re
@@ -123,6 +124,34 @@ def _date(value):
     return clean_text(value, 48)
 
 
+_BEIJING = timezone(timedelta(hours=8))
+_STAMP = re.compile(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}:?\d{2})")
+_SEARCH_DATES = (("published_at", "published"), ("created_at", "created"), ("edited_at", "edited"))
+
+
+def _search_date(value):
+    """Keep date-only precision. A local time without an offset is ambiguous."""
+    if type(value) not in (str, int):
+        return ""
+    s = str(value)
+    try:
+        if re.fullmatch(r"\d{9,10}|\d{12,13}", s):
+            ticks = int(s)
+            if not ticks or s.startswith("0"):
+                return ""
+            seconds, ms = divmod(ticks, 1000) if len(s) >= 12 else (ticks, 0)
+            when = datetime.fromtimestamp(seconds, _BEIJING).replace(microsecond=ms * 1000)
+        elif re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
+            return date.fromisoformat(s).isoformat()
+        elif _STAMP.fullmatch(s):
+            when = datetime.fromisoformat(s.replace("Z", "+00:00")).astimezone(_BEIJING)
+        else:
+            return ""
+        return when.isoformat(timespec="milliseconds" if when.microsecond else "seconds")
+    except (ValueError, OSError, OverflowError):
+        return ""
+
+
 def safe_payload(obj):
     """Keep only public discovery fields, dropping unusable comment IDs."""
     if not isinstance(obj, dict):
@@ -153,6 +182,22 @@ def safe_payload(obj):
             else:
                 row.update(title=clean_text(src.get("title"), 180), url=clean_url(src.get("url")),
                            summary=clean_text(src.get("summary")))
+                if src.get("summary_truncated") is True:
+                    row["summary_truncated"] = True
+                if "date_kind" in src or any(k in src for k, _ in _SEARCH_DATES):
+                    # Infer the label from the explicitly supplied fields, never from a claim
+                    # that the provider's last edit was the initial publication date.
+                    row["date"] = ""
+                    for key, kind in _SEARCH_DATES:
+                        stamp = _search_date(src.get(key))
+                        if stamp:
+                            row[key] = stamp
+                            if not row["date"]:
+                                row.update(date=stamp, date_kind=kind)
+                    if not row["date"]:
+                        stamp = _search_date(src.get("date"))
+                        if stamp:
+                            row.update(date=stamp, date_kind="unspecified")
                 if not (uid or row["title"] or row["url"] or row["summary"]):
                     out["partial"] = True
                     continue

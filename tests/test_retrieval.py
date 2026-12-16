@@ -10,6 +10,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 from psm import retrieval as gate
 
@@ -25,6 +26,10 @@ CHILD = {"id": "c2", "parent_id": "c1", "text": "可以"}
 
 class RetrievalTests(unittest.TestCase):
     def setUp(self):
+        api = patch("psm.zhihu_quota.fetch", side_effect=lambda names: {
+            k: {"total": 1000, "used": 0, "remaining": 1000} for k in names})
+        api.start()
+        self.addCleanup(api.stop)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.db = Path(tmp.name) / "临时 检索.sqlite3"

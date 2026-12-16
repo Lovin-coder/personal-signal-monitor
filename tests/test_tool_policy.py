@@ -1,6 +1,7 @@
 """Task routing never consumes community budget or merges policy skips with outages."""
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from psm import retrieval
@@ -13,6 +14,10 @@ WINTER = "winter_internship"
 
 class ToolPolicyTests(unittest.TestCase):
     def setUp(self):
+        api = patch("psm.zhihu_quota.fetch", side_effect=lambda names: {
+            k: {"total": 1000, "used": 0, "remaining": 1000} for k in names})
+        api.start()
+        self.addCleanup(api.stop)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.db = Path(tmp.name) / "test.sqlite3"

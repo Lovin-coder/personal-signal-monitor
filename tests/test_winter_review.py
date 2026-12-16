@@ -61,6 +61,21 @@ class WinterTests(unittest.TestCase):
         self.assertFalse(w.sync(self.page, self.db)["changed"])
         self.assertEqual(len(signals.records(self.con, "pending", NOW)), 1)
 
+    def test_closure_and_reopen_keep_original_decision_id_and_prior_receipt(self):
+        self.observe(ROLE)
+        with self.con:
+            signals.delivery(self.con,"claim",1,None,NOW)
+            signals.delivery(self.con,"ack",1,"prior-receipt",NOW)
+        for change,closed in [("recruitment_closed",True),("recruitment_reopened",False)]:
+            self.observe(dict(ROLE,change=change))
+            w.sync(self.page,self.db)
+            row,=self.content()
+            self.assertEqual(row["closed"],closed)
+            self.assertEqual(row["idx"],"PSMWIN1")
+            self.assertEqual(self.con.execute("SELECT receipt FROM alerts WHERE id=1").fetchone()[0],
+                             "prior-receipt")
+            self.assertFalse(w.sync(self.page,self.db)["changed"])
+
     def test_unsafe_markup_locator_and_different_cities(self):
         text = "</script><script>alert(1)</script>"
         other = dict(ROLE, key="示例/2027寒假/成都/后端", title=text,

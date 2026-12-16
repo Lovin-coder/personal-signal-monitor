@@ -1,5 +1,7 @@
 # PSM 统一检索
 
+银行进度和寒假实习两项另按[重点笔记复查](note-watch.md)执行。开轮先恢复未处理变化并读计划。详情返回后先核对 `post` 与评论 `delta`，收尾再查待办。仅这两类任务按各自优先级持续复查。
+
 **通用收尾规则**　按[检索故障通知](outages.md)核对全项目待办。获准且本轮确需的来源发生故障时，说明缺口和处理建议。同一服务一段连续故障只发一次给本人。无业务增量、按规则跳过来源、仅出清单或降级完成时也检查，发件结果未知不重发。
 
 适用于本机五项并行调研、寒假实习和 163 的公开备考研究。只用现有授权账号。不操作登录、切换账号或绕过验证。本页补充各专项原流程，收件、发件、调度元数据和本地资料不走公共检索缓存。每晚知识整理及评估无需检索。
@@ -57,7 +59,13 @@ if(["success","partial","cache"].includes(found.status)){
 
 `m.search` 的第三个参数是本轮自行拟定的其他公开来源检索词。小红书不可用时可自动转查该普通网页检索，返回在 fallback 中。不要用它绕过受限站点。以官方原件优先。按需分多次窄查，但**小红书操作逐一等待**。优先命中历史笔记号和有新进展的主题。新鲜搜索与详情在同一格中调用，认证参数只在本格临时使用，不输出、不存盘、不手填。浅读 m.detail(id) 默认首屏，仅对重要帖子 m.detail(id,true) 展开楼中楼。若只有跨格缓存列表，仍可按 id 查详情缓存。needs_live_search 表示缺少有效访问参数。按标题或作者做一次有针对性的正常查询定位，若仍无结果保留缺口，不重复刷新同一关键词。验证时停止本轮该服务的实时请求。
 
-其他检索调用 `await m.call(provider,tool,args,options)`，args 是原有 MCP 参数，必须符合当次实际工具定义。知乎支持 zhihu_search、global_search、zhihu_connection_status。百炼支持 bailian_web_search、bailian_websearch_connection_status。Firecrawl 支持 firecrawl_search、firecrawl_scrape、firecrawl_credit_usage。web 支持 search、open，使用 web__run 原有参数。仅用确认有额度且适用的工具，不要为测试统计而调用收费工具。需要完整当期原文或工具返回的积分明细时，非小红书用第四个参数 `{onLive:r=>{ /* 仅在格内筛选有用的公开信息 */ }}` 处理实时返回，不能把原始数据落盘或传入其他外部服务。
+其他检索调用 `await m.call(provider,tool,args,options)`，args 是原有 MCP 参数，必须符合当次实际工具定义。知乎支持 zhihu_search、global_search、zhihu_connection_status。百炼支持 bailian_web_search、bailian_websearch_connection_status。Firecrawl 支持 firecrawl_search、firecrawl_scrape、firecrawl_credit_usage。web 支持 search、open，使用 web__run 原有参数。仅用获准工具，不要为统计而调用收费工具。需要完整当期原文或工具返回的积分明细时，非小红书用第四个参数 `{onLive:r=>{ /* 仅在格内筛选有用的公开信息 */ }}` 处理实时返回，不能把原始数据落盘或传入其他外部服务。
+
+### 知乎和百炼
+
+- 每轮重新加载当前检索桥。知乎搜索通过 `begin` 自动核实对应接口的免费余量。无须另行探测。只在额度足够时检索。遇 `daily_quota` 该接口当日停止，`quota_unavailable` 表示余量暂不可核实，本轮改用其他获准来源。勿用站内与全网互相重复试错。看 `status` 中的 `zhihu_quota` 可查本地快照。
+- 百炼有费用授权且有真实公开检索需求时直接使用 `m.call("bailian","bailian_web_search",{query:"公开关键词",count:5})`。只在配置排障时考虑查连接，不能把工具可见性当成免费额度。用量未回传记为未知。
+- 短摘是否截断看 `summary_truncated`。时间语义看 `date_kind`。仅有 `edited_at` 时不能填作首发时间。出现 `error_code` 时连同工具名、类别记录，避免复制上游消息。
 
 ```js
 const m=eval(load("psmFactory"))("bank_and_cmb_internship")
@@ -79,7 +87,8 @@ text(w)
 | --- | --- |
 | `login` | **仅明确退出登录时**暂停至本人使用原账号重新登录并确认。届时可在父目录手动运行 `python -B -X utf8 personal-signal-monitor/run_psm.py retrieval resume xhs --confirmed`，按实际服务替换 `xhs`。定时任务不得代为解除 |
 | `verification`、`restricted` | 自动冷却 30 分钟。到期后，在下一次正常业务确有需要时放行一次实时请求。仍受限则冷却 60 分钟，再次受限则冷却 120 分钟，之后上限 120 分钟。无需人工重登或执行 `resume` |
-| `quota` | 冷却 24 小时，不自动购买或充值 |
+| 知乎搜索 `daily_quota` | 仅停对应接口至北京时间次日零点，届满需再核实。已有效的缓存仍可读 |
+| 其他服务 `quota` | 冷却 24 小时，不自动购买或充值 |
 | `timeout`、`error`、`unknown` | 首次退避 60 秒，连续第 2 次起至少 30 分钟，最高 2 小时 |
 
 不要专门轮询、自动解验证码、切换账号或绕过限制。解除暂停、冷却到期、状态检查或缓存命中均不能确认恢复。只有对应能力取得可用的实时成功结果才确认恢复，期间按同一故障编号通知一次。用量只记录接口明确回传的实测值，未提供时记为未知。

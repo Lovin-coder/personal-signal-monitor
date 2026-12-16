@@ -95,6 +95,7 @@ def make_row(rec, extra):
     ids = sorted(int(n) for n in rec["numbers"].split(","))
     return dict(idx="PSMWIN" + str(ids[0]), key=rec["key"], codes=["PSMWIN" + str(n) for n in ids],
                 code="PSMWIN" + str(rec["latest"]), winter=True,
+                closed=rec["revision"]=="recruitment_closed",
                 name=(name + " · " + role if name != role else name), role=role, loc=loc,
                 title=rec["title"], summary=rec["summary"], channel=channel, label=CHANNELS[channel],
                 source=src, locator=rec["url"] if not src else "", entry=entry,
@@ -109,7 +110,7 @@ def collect(db, prior, scan=None):
     # Only selected observations which qualified for an alert. Delivery state is
     # private and independent of the applicant's decisions on the local page.
     rows = db.execute("""
-        SELECT e.*, c.valid_until, a.id AS latest, CASE WHEN a.evidence_id=e.id THEN a.reason ELSE '已截止' END AS reason,
+        SELECT e.*, c.valid_until, c.revision, a.id AS latest, CASE WHEN a.evidence_id=e.id THEN a.reason ELSE '已截止' END AS reason,
                (SELECT group_concat(id) FROM alerts WHERE object_id=c.object_id) AS numbers
           FROM current c JOIN evidence e ON c.selected=e.id
           JOIN alerts a ON a.id=(SELECT max(id) FROM alerts WHERE object_id=c.object_id)
@@ -196,6 +197,14 @@ def render(original, db, scan=None, *, profile=None):
             "审核页更新标记缺失或重复")
     head, rest = s.split(START)
     middle, tail = rest.split(END)
+    if 'id="summary"' in head and 'mountReviewTransfer();' not in tail:
+        # Upgrade the old self-contained form once, preserving the same path,
+        # packet data, browser storage key and full export function.
+        tail = once(tail, 'winterInit();filter()', 'winterInit();filter();mountReviewTransfer();')
+        tail = tail.replace("if(st&&initial&&!st.txt&&initial[1])st.txt=initial[1];", "")
+        tail = tail.replace("if(st&&initial&&!st.txt&&initial[1])st.txt=initial[1]", "")
+        head = head.replace('>复制审核清单</button>', '>复制增量</button>')
+        head = head.replace('>导出审核意见</button>', '>导出增量</button>')
     if "k==='original'||" in tail and "winterLegacyMode(r,k)" not in tail:
         tail = once(tail, "k==='original'||", "k==='original'||winterLegacyMode(r,k)||")
     old = json.loads(middle.split("</script>", 1)[0])
@@ -204,7 +213,8 @@ def render(original, db, scan=None, *, profile=None):
     keys = {row["idx"]: row["key"] for row in rows}
     require(len(rows) == len(keys) and all(keys.get(row["idx"]) == row["key"] for row in old),
             "台账与已收录的岗位不一致，未覆盖原审核页")
-    code = Path(__file__).with_name("winter.js").read_text(encoding="utf-8")
+    code = "\n".join(Path(__file__).with_name(name).read_text(encoding="utf-8")
+                     for name in ("winter.js", "handoff.js"))
     # Keep all external text out of executable script, including closing tags.
     data = json.dumps(rows, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c")
     if profile is None:

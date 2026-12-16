@@ -53,6 +53,9 @@ CREATE INDEX IF NOT EXISTS evidence_object ON evidence(object_id);
 CREATE TABLE IF NOT EXISTS hits(
  run_id INTEGER REFERENCES runs(id), evidence_id INTEGER REFERENCES evidence(id),
  PRIMARY KEY(run_id,evidence_id));
+CREATE TABLE IF NOT EXISTS watch_receipts(
+ ticket TEXT, task TEXT NOT NULL, note_id TEXT NOT NULL, object_id TEXT NOT NULL,
+ run_id INTEGER NOT NULL REFERENCES runs(id), PRIMARY KEY(ticket,object_id));
 CREATE TABLE IF NOT EXISTS current(
  object_id TEXT PRIMARY KEY, selected INTEGER REFERENCES evidence(id), valid_until TEXT, revision TEXT);
 CREATE TABLE IF NOT EXISTS alerts(
@@ -194,7 +197,27 @@ def ingest(db, scan, now):
                      (task,now,status,error)).lastrowid
     added = 0
     for raw in items:
-        added += observe(db,run,normalize(raw,task),now)
+        item = normalize(raw,task)
+        if "watch_ticket" in raw:
+            ticket = raw["watch_ticket"]
+            require(isinstance(ticket,str) and re.fullmatch("[a-f0-9]{32}",ticket), "复查编号无效")
+            match = re.fullmatch(r"https://(?:www\.)?xiaohongshu\.com/explore/([0-9a-f]{24})",item["url"])
+            require(task in ("bank_and_cmb_internship","winter_internship") and match,
+                    "复查入账需使用原笔记公开链接")
+            ref = db.execute("SELECT * FROM watch_receipts WHERE ticket=? LIMIT 1",(ticket,)).fetchone()
+            if ref:
+                require(ref["task"]==task and ref["note_id"]==match[1], "复查来源不一致")
+                prior=db.execute("SELECT run_id FROM watch_receipts WHERE ticket=? AND object_id=?",
+                                 (ticket,item["object_id"])).fetchone()
+                if prior:
+                    # A replay after a crash must not manufacture another alert from reworded text.
+                    db.execute("""INSERT OR IGNORE INTO hits SELECT ?,h.evidence_id FROM hits h
+                               JOIN evidence e ON e.id=h.evidence_id WHERE h.run_id=? AND e.object_id=?""",
+                               (run,prior[0],item["object_id"]))
+                    continue
+            db.execute("INSERT INTO watch_receipts VALUES(?,?,?,?,?)",
+                       (ticket,task,match[1],item["object_id"],run))
+        added += observe(db,run,item,now)
     alerts = db.execute("""SELECT COUNT(*) FROM alerts a JOIN evidence e ON e.id=a.evidence_id
                            WHERE e.first_run=? AND a.state='pending'""", (run,)).fetchone()[0]
     result = {"failed":"failed","partial":"partial_success"}.get(status,"new_evidence" if added else "no_update")

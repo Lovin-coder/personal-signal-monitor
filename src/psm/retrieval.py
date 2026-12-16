@@ -1,4 +1,4 @@
-"""Transactional gate for read-only public research tools. No network or credentials."""
+"""Public research gate. Fetch official allowance outside SQLite transactions."""
 import argparse
 import datetime as dt
 from hashlib import sha256
@@ -12,7 +12,7 @@ import unicodedata
 from contextlib import closing
 from uuid import uuid4
 
-from . import outages
+from . import note_watch, outages, zhihu_quota as quota
 from .retrieval_safe import safe_payload
 from .signals import TASKS, CST, require
 
@@ -55,7 +55,7 @@ CREATE TABLE IF NOT EXISTS comments(
  PRIMARY KEY(note,cid));
 CREATE TABLE IF NOT EXISTS seen(
  task TEXT, note TEXT, cid TEXT, digest TEXT, PRIMARY KEY(task,note,cid));
-""" + outages.SCHEMA
+""" + outages.SCHEMA + quota.SCHEMA + note_watch.SCHEMA
 def digest(v):
     return sha256(v.encode("utf8")).hexdigest()
 
@@ -76,7 +76,9 @@ def key_for(provider, tool, params):
     require(len(encoded) <= 16000 and not re.search(
         r'(?i)(xsec[_-]?token|cookie|authorization|api[_-]?key|password|bearer |signed_url|access_token)', encoded),
         "禁止提交认证材料或私有参数")
-    return digest(provider + "/" + tool + "/" + encoded)
+    version = ("search-v2/" if provider in ("zhihu","bailian") else
+               "post-v1/" if provider=="xhs" and tool=="get_feed_detail" else "")
+    return digest(version + provider + "/" + tool + "/" + encoded)
 
 
 def retry_delay(n):
@@ -85,6 +87,9 @@ def retry_delay(n):
 
 def migrate_pauses(db, clock):
     """Convert pre-upgrade indefinite verification holds without touching logins."""
+    # Legacy provider-wide holds cannot identify the exhausted Zhihu API.
+    # Live searches now require a new per-API allowance check instead.
+    db.execute("DELETE FROM circuits WHERE provider='zhihu' AND reason='quota'")
     for gate in db.execute("""SELECT * FROM circuits WHERE until_ts IS NULL
                             AND reason IN ('verification','restricted')""").fetchall():
         latest, = db.execute("""SELECT MAX(finished) FROM calls WHERE provider=?
@@ -154,7 +159,7 @@ def delta(db, task, note, payload, stamp, live):
     return result
 
 
-def acquire(db, req, clock):
+def acquire(db, req, clock, *, checked=False):
     task, provider, tool = req["task"], req["provider"], req["tool"]
     require(task in SCOPES and tool in TOOLS.get(provider, {}), "未知任务或工具")
     args = req.get("params", {})
@@ -176,14 +181,23 @@ def acquire(db, req, clock):
     outages.touch(db, provider, task)
     db.execute("DELETE FROM cache WHERE discard<=?", (now,))
     hit = db.execute("SELECT * FROM cache WHERE key=?", (key,)).fetchone()
+    if hit and note and not note_watch.current_cache(db,note,json.loads(hit["data"])):
+        hit = None
     gate = db.execute("SELECT * FROM circuits WHERE provider=?", (provider,)).fetchone()
     paused = gate and (gate["until_ts"] is None or gate["until_ts"] > now)
     probe = bool(gate and not paused and gate["reason"] in TEMPORARY_LIMITS)
     busy = db.execute("""SELECT 1 FROM calls WHERE provider=? AND status='running'
                         AND (cache_key=? OR provider='xhs' OR ?)""", (provider,key,probe)).fetchone()
     state, reason = "running", ""
+    guarded = provider == "zhihu" and tool in quota.SEARCH
+    allowance = quota.read(db, tool, clock) if guarded else None
+    extra = {}
     if hit and hit["valid"]>now:
         state = "cache"
+    elif allowance and allowance["available"] == 0:
+        state, reason = "blocked", "daily_quota"
+        extra["retry_at"] = quota.midnight(clock)
+        outages.report(db, req, reason, stamp)
     elif paused:
         state, reason = "blocked", gate["reason"]
     elif probe and tool in outages.DIAGNOSTICS:
@@ -192,6 +206,18 @@ def acquire(db, req, clock):
         state, reason = "busy", "in_flight"
     elif missing or req.get("cache_only"):
         state, reason = "blocked", "cache_only"
+    elif guarded:
+        if allowance and allowance["check_error"] and allowance["retry_ts"] > now:
+            state, reason = "blocked", "quota_unavailable"
+            extra.update(error_code=allowance["check_error"],
+                         retry_at=dt.datetime.fromtimestamp(allowance["retry_ts"], CST).isoformat())
+        elif not checked:
+            return {"_check_quota": [tool]}
+        else:
+            reserved = db.execute("""UPDATE zhihu_daily SET available=available-1
+                                     WHERE day=? AND tool=? AND available>0 AND check_error IS NULL""",
+                                  (quota.day(clock), tool))
+            require(reserved.rowcount == 1, "未确认可用免费额度")
     elif provider == "xhs":
         start = (clock-dt.timedelta(seconds=XHS_WINDOW)).isoformat()
         total, own = db.execute("""SELECT count(*),coalesce(sum(task=?),0) FROM calls
@@ -202,19 +228,24 @@ def acquire(db, req, clock):
     if state in ("busy","blocked") and hit:
         state = "stale"
     cid = uuid4().hex
-    out = dict(id=cid, status=state, reason=reason)
+    out = dict(id=cid, status=state, reason=reason, **extra)
     if state in ("cache","stale"):
         data = json.loads(hit["data"])
         out.update(payload=data, fetched=hit["fetched"], origin=hit["origin"])
         if state == "cache":
             out["delta"] = delta(db, task, note, data, stamp, False)
-    if paused:
+            ticket=note_watch.adopt_cached(db, task, note, hit["origin"], data, clock)
+            if ticket:
+                out["post"]={"kind":"baseline","revision":data["note_revision"],"ticket":ticket}
+    if paused and reason != "daily_quota":
         out["paused"] = gate["reason"]
         out["manual"] = gate["until_ts"] is None
         out["retry_at"] = circuit_status(gate, now)["retry_at"]
     db.execute("""INSERT INTO calls(id,task,provider,tool,started,status,cache_key,note,expires,origin)
                   VALUES(?,?,?,?,?,?,?,?,?,?)""",
                (cid,task,provider,tool,stamp,state,key,note,now+LEASE,out.get("origin")))
+    if reason:
+        db.execute("INSERT INTO call_diagnostics VALUES(?,?,?)", (cid, reason, out.get("error_code")))
     return out
 
 
@@ -255,30 +286,62 @@ def finish(db, req, clock):
             if not (gate and gate["reason"] in TEMPORARY_LIMITS and
                     (not outages.usable(row, data) or status != "success" or outages.active(db, provider))):
                 breaker(db, provider, "success", now)
+            if row["note"]:
+                out["post"]=note_watch.observe(db,row,data,req.get("note_meta"),clock)
             # No cache for status-only checks with no evidence.
             if data["items"] or data["comments"] or tool in ("search_feeds","zhihu_search","global_search","bailian_web_search","firecrawl_search","search"):
                 db.execute("INSERT OR REPLACE INTO cache VALUES(?,?,?,?,?,?)",
                            (row["cache_key"],row["id"],stamp,now+ttl,now+86400,json.dumps(data,ensure_ascii=False)))
             out.update(payload=data, fetched=stamp, delta=delta(db,row["task"],row["note"],data,stamp,True))
+    elif provider == "zhihu" and status == "quota":
+        # One exhausted allowance must not take down the other API for 24h.
+        if tool in quota.SEARCH:
+            started = dt.datetime.fromisoformat(row["started"])
+            quota.exhausted(db, tool, started)
+            out.update(reason="daily_quota", retry_at=quota.midnight(started))
     else:
         breaker(db, provider, status, now)
     db.execute("UPDATE calls SET status=?,finished=?,units=?,unit=? WHERE id=?",
                (status,stamp,units,unit,row["id"]))
     out["status"] = status
     if status in FAIL:
-        outages.report(db, row, status, stamp)
+        code = quota.error_code(req.get("error_code"))
+        if code and provider in ("zhihu","bailian"):
+            out["error_code"] = code
+        db.execute("INSERT INTO call_diagnostics VALUES(?,?,?)",
+                   (row["id"], out.get("reason", status), out.get("error_code")))
+        outages.report(db, row, out.get("reason", status), stamp)
         out["fallback"] = True
         gate = db.execute("SELECT * FROM circuits WHERE provider=?", (provider,)).fetchone()
         out["manual"] = bool(gate and gate["until_ts"] is None)
-        if gate:
+        if gate and "retry_at" not in out:
             out["retry_at"] = circuit_status(gate, now)["retry_at"]
     return out
 
 
-def execute(db, req, clock):
+def execute(db, req, clock, *, checked=False):
     op = req["op"]
+    if op == "watch_plan":
+        return note_watch.plan(db,req["task"],clock,req.get("candidates",[]))
+    if op == "watch_set":
+        return note_watch.configure(db,req["task"],req["note"],req["priority"],
+                                    req["reason"],req["depth"],clock)
     if op == "begin":
-        return acquire(db,req,clock)
+        return acquire(db,req,clock,checked=checked)
+    if op == "quota":
+        if not checked:
+            names = [k for k,v in quota.status(db,clock).items() if v["available"] != 0
+                     and not (v.get("check_error") and v["retry_at"]
+                              and dt.datetime.fromisoformat(v["retry_at"]) > clock)]
+            if names:
+                return {"_check_quota":names}
+        return {"zhihu_quota": quota.status(db, clock)}
+    if op == "errors":
+        entries = db.execute("""SELECT c.task,c.provider,c.tool,c.started,c.status,d.reason,d.error_code
+                                FROM call_diagnostics d JOIN calls c ON d.call_id=c.id
+                                WHERE d.error_code IS NOT NULL OR c.status NOT IN ('busy','blocked','stale')
+                                ORDER BY c.started DESC LIMIT 30""")
+        return [dict(row) for row in entries]
     if op == "end":
         return finish(db,req,clock)
     if op == "credit":
@@ -295,6 +358,7 @@ def execute(db, req, clock):
         return {"credited":bool(inserted)}
     if op == "status":
         return {"circuits":[circuit_status(r, clock.timestamp()) for r in db.execute("SELECT * FROM circuits")],
+                "zhihu_quota":quota.status(db,clock),
                 "outages":outages.records(db, "status"),
                 "inflight":db.execute("SELECT count(*) FROM calls WHERE status='running' AND expires>?",
                                       (clock.timestamp(),)).fetchone()[0],
@@ -324,16 +388,27 @@ def dispatch(req, path=DB, clock=None):
         db.executescript(SCHEMA)
         with db:
             db.execute("BEGIN IMMEDIATE")
-            now = clock or dt.datetime.now(CST)
+            now = clock.astimezone(CST) if clock else dt.datetime.now(CST)
             migrate_pauses(db, now)
             outages.import_pauses(db, now)
-            return execute(db,req,now)
+            result = execute(db,req,now)
+        if not isinstance(result,dict) or "_check_quota" not in result:
+            return result
+        # No caller-supplied allowance. After fetching, recheck all active
+        # guards before spending the final unit in a new short transaction.
+        observations = quota.check(result["_check_quota"])
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            current = clock.astimezone(CST) if clock else dt.datetime.now(CST)
+            for tool, value in observations.items():
+                quota.update(db, tool, current, value if quota.day(now)==quota.day(current) else "DAY_CHANGED")
+            return execute(db, req, current, checked=True)
 
 
 def main(argv=None):
-    cli = argparse.ArgumentParser(description="调研检索调度和调用统计，不执行网络请求")
+    cli = argparse.ArgumentParser(description="调研检索调度与诊断，知乎搜索放行前核实官方免费额度")
     cli.add_argument("--db",type=Path,default=DB)
-    cli.add_argument("action",choices=["rpc","status","resume"])
+    cli.add_argument("action",choices=["rpc","status","resume","quota","errors"])
     cli.add_argument("provider",nargs="?",choices=sorted(TOOLS))
     cli.add_argument("--confirmed",action="store_true")
     args = cli.parse_args(argv)
@@ -343,7 +418,10 @@ def main(argv=None):
             require(isinstance(req,dict) and req.get("op")!="resume", "不能自动解除暂停")
         else:
             req = dict(op=args.action,provider=args.provider,confirmed=args.confirmed)
-        print(json.dumps(dispatch(req,args.db),ensure_ascii=False))
+        result = dispatch(req,args.db)
+        print(json.dumps(result,ensure_ascii=False))
+        if args.action == "quota" and any(r.get("check_error") for r in result["zhihu_quota"].values()):
+            return 1
     except (ValueError,KeyError,TypeError,OverflowError,sqlite3.Error,OSError) as exc:
         print(json.dumps({"error":type(exc).__name__}))
         return 1

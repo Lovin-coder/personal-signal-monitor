@@ -12,8 +12,13 @@ const rpc=async ({cmd})=>{
   const enc=cmd.match(/FromBase64String\('([A-Za-z0-9+/=]+)'\)/)[1];
   const input=Buffer.from(enc,'base64').toString();
   assert(!input.includes('ephemeral-handle'));
-  const r=spawnSync('python',['-B','-X','utf8',join(base,'run_psm.py'),'retrieval','--db',db,'rpc'],
-    {input,encoding:'utf8'});
+  const r=spawnSync('python',['-B','-X','utf8','-c',[
+    "import sys",
+    "sys.path.insert(0,'src')",
+    "from psm import retrieval, zhihu_quota",
+    "zhihu_quota.fetch=lambda names:{k:dict(total=10,used=0,remaining=10) for k in names}",
+    "sys.exit(retrieval.main(['--db',sys.argv[1],'rpc']))"
+  ].join('\n'),db],{input,encoding:'utf8',cwd:base});
   return {exit_code:r.status,output:r.stdout};
 };
 const packet=d=>({content:[{type:'text',text:JSON.stringify(d)}]});
@@ -79,10 +84,18 @@ async function test(){
   const faults = (await b.status()).outages;
   assert.deepEqual(faults.map(e=>e.provider).sort(),["xhs","zhihu"]);
   assert.equal(faults.find(e=>e.provider==="zhihu").reason,"tool_unavailable");
-  io.mcp__zhihu__zhihu_search=async()=>({isError:true,content:[{type:"text",text:"登录状态异常"}]});
+  io.mcp__zhihu__zhihu_search=async()=>({isError:true,content:[{type:"text",
+    text:JSON.stringify({error_code:'30001',error_kind:'restricted',message:'例行限频'})}]});
   const temporary = await a.call("zhihu","zhihu_search",{query:"示例"});
   assert.equal(temporary.status,"restricted");
   assert.equal(temporary.manual,false);
+  assert.equal(temporary.error_code,"30001");
+  const readErrors=async()=>{
+    const check=await rpc({cmd:"FromBase64String('"+Buffer.from('{"op":"errors"}').toString("base64")+"')"});
+    assert.equal(check.exit_code,0);
+    return JSON.parse(check.output);
+  };
+  assert.equal((await readErrors())[0].error_code,'30001');
   io.mcp__bailian_websearch__bailian_web_search=async()=>({isError:true,content:[{type:"text",text:"登录已过期，请先登录"}]});
   const expired = await a.call("bailian","bailian_web_search",{query:"示例"});
   assert.equal(expired.status,"login");

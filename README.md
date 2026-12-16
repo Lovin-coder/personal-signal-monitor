@@ -10,6 +10,8 @@ PSM 是一套在本机运行的个人信息监测工具。它把多项任务的�
 |---|---|
 | 多个定时任务为什么共享检索，当前有哪些限制 | **[调度改造与演进](docs/调度改造与演进.md)** · 设计取舍、效果评估、恢复方案与验收顺序 |
 | 一次检索何时放行、命中缓存或暂停 | **[统一检索调度](docs/统一检索调度.md)** · 时序图、事务、租约、评论游标、退避与归因 |
+| 一条帖子何时足够提醒，什么情况下值得继续查评论 | [证据门槛与渐进式检索](docs/证据门槛与渐进式检索.md) · 决策依据与成本验收 |
+| 如何发现原帖二编并在中断后补办 | [重点笔记复查](workflows/note-watch.md) · [版本与恢复机制](docs/笔记版本与分级复查.md) |
 | 哪些任务使用社区来源，故障如何通知和恢复 | [任务分工](workflows/public-research.md) · [故障与恢复](workflows/outages.md) · [故障台账](src/psm/outages.py) |
 | 代码在哪、各个数据库怎样协作 | [系统架构与数据流](docs/系统架构.md) · 模块地图、业务身份、提醒状态图与排障 |
 | 怎样在自己的工作区运行 | [本地运行与配置](docs/本地运行与配置.md) · 目录、示例配置、验证和运行限制 |
@@ -60,14 +62,17 @@ flowchart LR
 | [config](config/) · [workflows](workflows/) | 示例配置、检索分工、工作流约定 |
 | [examples](examples/) · [tests](tests/) | 离线回放、事务并发、故障、数据边界与集成测试 |
 
-在 PowerShell 中运行回归。三项 JavaScript 测试另需 Node.js。
+在 PowerShell 中运行回归。JavaScript 测试另需 Node.js。
 
 ```powershell
 $env:PYTHONPATH = 'src'
 python -B -X utf8 -m unittest discover -s tests
 node tests/test_retrieve_bridge.js
+node tests/test_search_fields.js
 node tests/test_audit_bridge.js
 node tests/test_winter_ui.js
+node tests/test_review_transfer.js
+node tests/test_note_bridge.js
 ```
 
 代码版本为 `0.1.0`。运行数据、个人配置、聊天绑定、原始材料和授权信息均不随公开代码分发。请从示例文件配置自己的环境，保留 `runtime/` 在版本控制之外。

@@ -24,7 +24,7 @@ CREATE TABLE IF NOT EXISTS outage_tools(
  failed_at TEXT NOT NULL, cleared INTEGER NOT NULL DEFAULT 0,
  PRIMARY KEY(outage_id, tool));
 """
-IMMEDIATE = {"login", "verification", "restricted", "quota", "tool_unavailable"}
+IMMEDIATE = {"login", "verification", "restricted", "quota", "tool_unavailable", "daily_quota"}
 TRANSIENT = {"timeout", "error", "unknown"}
 DIAGNOSTICS = {"check_login_status", "zhihu_connection_status",
                "bailian_websearch_connection_status", "firecrawl_credit_usage"}
@@ -33,6 +33,7 @@ ADVICE = {
     "login": "请本人在原授权环境检查登录状态，完成官方登录后再解除本机暂停。",
     "restricted": "访问暂时受限。等待冷却后按需再查，不换号或绕过限制。",
     "quota": "核对服务额度和重置时间，等待恢复，勿自行充值。",
+    "daily_quota": "该知乎搜索接口今日免费额度已用完或已分配，次日北京时间零点后按需复核。无需手动解锁。",
     "tool_unavailable": "检查当前工作区是否连接并启用了对应工具，核实授权和工具名称。",
 }
 DEFAULT_ADVICE = "已连续失败并退避。请检查网络和工具连接，等待冷却后以正常业务请求核实。"
