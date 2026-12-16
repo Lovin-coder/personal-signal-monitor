@@ -18,6 +18,12 @@ from .signals import TASKS, CST, require
 
 DB = Path(__file__).resolve().parents[2] / "runtime/retrieval.sqlite3"
 SCOPES = (set(TASKS) - {"phd_admissions"}) | {"interview_inbox"}
+ANNOUNCEMENT_TASKS = frozenset({
+    "sichuan_talent_introduction", "state_owned_recruitment", "high_match_job_scan",
+})
+COMMUNITY_PROVIDERS = frozenset({"xhs", "zhihu"})
+AIR_GAPS = frozenset({"window", "availability", "rules"})
+TEMPORARY_LIMITS = frozenset({"verification", "restricted"})
 TOOLS = {
     "xhs": {"search_feeds": 1800, "get_feed_detail": 1200, "check_login_status": 180, "user_profile": 3600},
     "zhihu": {"zhihu_search": 3600, "global_search": 3600, "zhihu_connection_status": 900},
@@ -73,18 +79,49 @@ def key_for(provider, tool, params):
     return digest(provider + "/" + tool + "/" + encoded)
 
 
+def retry_delay(n):
+    return (1800, 3600, 7200)[min(3, max(n, 1)) - 1]
+
+
+def migrate_pauses(db, clock):
+    """Convert pre-upgrade indefinite verification holds without touching logins."""
+    for gate in db.execute("""SELECT * FROM circuits WHERE until_ts IS NULL
+                            AND reason IN ('verification','restricted')""").fetchall():
+        latest, = db.execute("""SELECT MAX(finished) FROM calls WHERE provider=?
+                               AND status IN ('verification','restricted')""",
+                             (gate["provider"],)).fetchone()
+        start = dt.datetime.fromisoformat(latest).timestamp() if latest else clock.timestamp()
+        db.execute("UPDATE circuits SET until_ts=? WHERE provider=?",
+                   (start + retry_delay(gate["consecutive"]), gate["provider"]))
+
+
+def circuit_status(row, now):
+    until = row["until_ts"]
+    return dict(row, active=until is None or until > now, manual=until is None,
+                retry_at=dt.datetime.fromtimestamp(until, CST).isoformat() if until is not None else None)
+
+
 def breaker(db, provider, reason, now):
     current = db.execute("SELECT * FROM circuits WHERE provider=?", (provider,)).fetchone()
-    if current and (current["until_ts"] is None or
-                    (current["reason"]=="quota" and current["until_ts"]>now and
-                     reason not in {"login","verification","restricted"})):
-        return
+    if current:
+        # Earlier in-flight responses cannot cancel a stronger, still-active hold.
+        if current["until_ts"] is None:
+            return
+        if current["until_ts"] > now and reason != "login":
+            if current["reason"] == "quota":
+                return
+            if current["reason"] in TEMPORARY_LIMITS and reason != "quota":
+                return
     if reason == "success":
         db.execute("DELETE FROM circuits WHERE provider=?", (provider,))
         return
     n = 1 + (current["consecutive"] if current else 0)
-    if reason in {"login","verification","restricted"}:
+    if reason == "login":
         until = None  # explicit human recovery only
+    elif reason in TEMPORARY_LIMITS:
+        if current and current["reason"] not in TEMPORARY_LIMITS:
+            n = 1
+        until = now + retry_delay(n)
     elif reason == "quota":
         until = now + 86400
     else:
@@ -140,13 +177,17 @@ def acquire(db, req, clock):
     db.execute("DELETE FROM cache WHERE discard<=?", (now,))
     hit = db.execute("SELECT * FROM cache WHERE key=?", (key,)).fetchone()
     gate = db.execute("SELECT * FROM circuits WHERE provider=?", (provider,)).fetchone()
-    busy = db.execute("SELECT 1 FROM calls WHERE provider=? AND status='running' AND (cache_key=? OR provider='xhs')",
-                      (provider,key)).fetchone()
+    paused = gate and (gate["until_ts"] is None or gate["until_ts"] > now)
+    probe = bool(gate and not paused and gate["reason"] in TEMPORARY_LIMITS)
+    busy = db.execute("""SELECT 1 FROM calls WHERE provider=? AND status='running'
+                        AND (cache_key=? OR provider='xhs' OR ?)""", (provider,key,probe)).fetchone()
     state, reason = "running", ""
     if hit and hit["valid"]>now:
         state = "cache"
-    elif gate and (gate["until_ts"] is None or gate["until_ts"]>now):
+    elif paused:
         state, reason = "blocked", gate["reason"]
+    elif probe and tool in outages.DIAGNOSTICS:
+        state, reason = "blocked", "business_request_required"
     elif busy:
         state, reason = "busy", "in_flight"
     elif missing or req.get("cache_only"):
@@ -167,9 +208,10 @@ def acquire(db, req, clock):
         out.update(payload=data, fetched=hit["fetched"], origin=hit["origin"])
         if state == "cache":
             out["delta"] = delta(db, task, note, data, stamp, False)
-    if gate and (gate["until_ts"] is None or gate["until_ts"]>now):
+    if paused:
         out["paused"] = gate["reason"]
         out["manual"] = gate["until_ts"] is None
+        out["retry_at"] = circuit_status(gate, now)["retry_at"]
     db.execute("""INSERT INTO calls(id,task,provider,tool,started,status,cache_key,note,expires,origin)
                   VALUES(?,?,?,?,?,?,?,?,?,?)""",
                (cid,task,provider,tool,stamp,state,key,note,now+LEASE,out.get("origin")))
@@ -205,9 +247,14 @@ def finish(db, req, clock):
             status = "error"
             breaker(db, provider, status, now)
         else:
-            breaker(db, provider, "success", now)
             if status == "success":
                 outages.confirm(db, row, data, stamp)
+            # An incomplete response can still help the caller. Keep the
+            # single-request recovery gate until live business evidence returns.
+            gate = db.execute("SELECT reason FROM circuits WHERE provider=?", (provider,)).fetchone()
+            if not (gate and gate["reason"] in TEMPORARY_LIMITS and
+                    (not outages.usable(row, data) or status != "success" or outages.active(db, provider))):
+                breaker(db, provider, "success", now)
             # No cache for status-only checks with no evidence.
             if data["items"] or data["comments"] or tool in ("search_feeds","zhihu_search","global_search","bailian_web_search","firecrawl_search","search"):
                 db.execute("INSERT OR REPLACE INTO cache VALUES(?,?,?,?,?,?)",
@@ -221,7 +268,10 @@ def finish(db, req, clock):
     if status in FAIL:
         outages.report(db, row, status, stamp)
         out["fallback"] = True
-        out["manual"] = status in ("verification","login","restricted")
+        gate = db.execute("SELECT * FROM circuits WHERE provider=?", (provider,)).fetchone()
+        out["manual"] = bool(gate and gate["until_ts"] is None)
+        if gate:
+            out["retry_at"] = circuit_status(gate, now)["retry_at"]
     return out
 
 
@@ -244,7 +294,7 @@ def execute(db, req, clock):
                               (row["id"],digest(event.casefold()))).rowcount
         return {"credited":bool(inserted)}
     if op == "status":
-        return {"circuits":[dict(r) for r in db.execute("SELECT * FROM circuits")],
+        return {"circuits":[circuit_status(r, clock.timestamp()) for r in db.execute("SELECT * FROM circuits")],
                 "outages":outages.records(db, "status"),
                 "inflight":db.execute("SELECT count(*) FROM calls WHERE status='running' AND expires>?",
                                       (clock.timestamp(),)).fetchone()[0],
@@ -258,6 +308,15 @@ def execute(db, req, clock):
 
 def dispatch(req, path=DB, clock=None):
     require(isinstance(req,dict), "仅接收 JSON 对象")
+    if req.get("op") == "begin":
+        task, provider, tool = req["task"], req["provider"], req["tool"]
+        require(task in SCOPES and tool in TOOLS.get(provider, {}), "未知任务或工具")
+        # Intentional skips must not read cached community data, move cursors,
+        # import existing outages, or appear in tool usage and reliability totals.
+        if task in ANNOUNCEMENT_TASKS and provider in COMMUNITY_PROVIDERS:
+            return {"status": "skipped", "reason": "provider_disabled"}
+        if task == "hainan666" and provider in COMMUNITY_PROVIDERS and req.get("announcement_gap") not in AIR_GAPS:
+            return {"status": "skipped", "reason": "announcement_gap_required"}
     path.parent.mkdir(parents=True,exist_ok=True)
     with closing(sqlite3.connect(path, timeout=10)) as db:
         db.row_factory = sqlite3.Row
@@ -266,6 +325,7 @@ def dispatch(req, path=DB, clock=None):
         with db:
             db.execute("BEGIN IMMEDIATE")
             now = clock or dt.datetime.now(CST)
+            migrate_pauses(db, now)
             outages.import_pauses(db, now)
             return execute(db,req,now)
 

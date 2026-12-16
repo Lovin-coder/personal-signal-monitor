@@ -13,7 +13,7 @@ from psm import retrieval, signals, winter_review  # noqa: E402
 
 def replay(folder):
     task = "winter_internship"
-    other = "high_match_job_scan"
+    other = "bank_and_cmb_internship"
     note = "f" * 24
     now = datetime(2030, 1, 1, 10, tzinfo=retrieval.CST)
     cache = folder / "retrieval.sqlite3"
@@ -55,7 +55,7 @@ def replay(folder):
         assert initial["delta"]["new"] == reused["delta"]["new"] == ["reply"]
         assert begin(other)["delta"]["unchanged"] == 1
         print("1. A running → success | B busy → cache | 两项任务分别读到评论")
-        # B saw the same comment but decided the internship was outside its scope.
+        # B saw the comment, but a housing update is not a recruiting stage change.
         assert observe(db, initial, "首次")["alerts"] == 1
         assert observe(db, initial, "首次")["new_items"] == 0
         print("2. 重放同一证据 → 仅一条待处理提醒")
@@ -72,7 +72,8 @@ def replay(folder):
         attempt = begin(task)
         retrieval.dispatch({"op": "end", "id": attempt["id"], "status": "verification"}, cache, now)
         older = begin(other)
-        assert older["status"] == "stale" and older["manual"] and "delta" not in older
+        assert older["status"] == "stale" and not older["manual"] and "delta" not in older
+        assert older["retry_at"] == (now + timedelta(minutes=30)).isoformat()
         print("4. 模拟验证暂停 → 另一任务仅读到 stale，不推进游标，不发通知")
 
 

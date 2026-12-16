@@ -29,9 +29,9 @@ TRANSIENT = {"timeout", "error", "unknown"}
 DIAGNOSTICS = {"check_login_status", "zhihu_connection_status",
                "bailian_websearch_connection_status", "firecrawl_credit_usage"}
 ADVICE = {
-    "verification": "请本人在原账号官方页面完成安全验证，确认恢复后再解除本机暂停。",
+    "verification": "暂时遇到验证提示。无需手动解除，冷却后由下一次正常业务请求核实。",
     "login": "请本人在原授权环境检查登录状态，完成官方登录后再解除本机暂停。",
-    "restricted": "暂停访问，查看平台限制提示，按官方指引等待或申诉，勿切换账号绕过限制。",
+    "restricted": "访问暂时受限。等待冷却后按需再查，不换号或绕过限制。",
     "quota": "核对服务额度和重置时间，等待恢复，勿自行充值。",
     "tool_unavailable": "检查当前工作区是否连接并启用了对应工具，核实授权和工具名称。",
 }
@@ -69,7 +69,7 @@ def report(db, source, reason, stamp):
         uid = row["id"]
         touch(db, provider, task)
         # Never re-arm delivery just because a failure acquires a more useful diagnosis.
-        if row["reason"] in TRANSIENT or reason in ("verification", "login", "restricted"):
+        if row["reason"] != "login" and (row["reason"] in TRANSIENT or reason in ("verification", "login", "restricted")):
             db.execute("UPDATE outages SET reason=? WHERE id=?", (reason, uid))
     db.execute("""INSERT INTO outage_tools(outage_id,tool,failed_at) VALUES(?,?,?)
                   ON CONFLICT(outage_id,tool) DO UPDATE SET failed_at=excluded.failed_at,cleared=0""",
@@ -92,10 +92,14 @@ def import_pauses(db, clock):
             report(db, prior, gate["reason"], prior["finished"])
 
 
+def usable(call, data):
+    return call["tool"] not in DIAGNOSTICS and any(
+        any(item.get(k) for k in ("id", "title", "summary", "url")) for item in data["items"])
+
+
 def confirm(db, call, data, stamp):
     """Require fresh evidence from the affected tool after the failure."""
-    if call["tool"] in DIAGNOSTICS or not any(
-            any(item.get(k) for k in ("id", "title", "summary", "url")) for item in data["items"]):
+    if not usable(call, data):
         return
     row = active(db, call["provider"])
     if not row:
@@ -153,7 +157,7 @@ def delivery(db, action, uid, receipt, stamp):
 
 
 def main(argv=None):
-    from .retrieval import DB, SCHEMA as BASE_SCHEMA
+    from .retrieval import DB, SCHEMA as BASE_SCHEMA, migrate_pauses
     cli = argparse.ArgumentParser(description="本机故障披露台账，仅记状态，不发送邮件")
     cli.add_argument("--db", type=Path, default=DB)
     subs = cli.add_subparsers(dest="action", required=True)
@@ -172,6 +176,7 @@ def main(argv=None):
             db.executescript(BASE_SCHEMA)
             db.execute("BEGIN IMMEDIATE")
             now = dt.datetime.now(CST)
+            migrate_pauses(db, now)
             import_pauses(db, now)
             if args.action in ("pending", "list"):
                 result = records(db, args.action)

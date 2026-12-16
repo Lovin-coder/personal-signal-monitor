@@ -1,5 +1,6 @@
 """Exercise the research scheduler with disposable ledgers and synthetic data."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 import datetime as dt
 import json
 from pathlib import Path
@@ -120,25 +121,113 @@ class RetrievalTests(unittest.TestCase):
         returned = self.complete(self.detail(deep=True), PARENT, edited)
         self.assertEqual(returned["delta"], {"new": [], "edited": [], "unchanged": 2})
 
-    def test_manual_pause_cannot_be_cleared_by_time_or_rpc(self):
-        for reason in ("login", "restricted", "verification"):
+    def test_explicit_login_after_a_cooldown_still_requires_manual_resume(self):
+        self.end(self.begin(), "restricted")
+        self.move(1800)
+        fault = self.end(self.begin(), "login")
+        self.assertTrue(fault["fallback"] and fault["manual"])
+        self.move(2 * 86400)
+        paused = self.detail(WINTER)
+        self.assertEqual((paused["status"], paused["paused"]), ("blocked", "login"))
+        self.assertTrue(paused["manual"])
+        self.assertIsNone(self.request("status")["circuits"][0]["until_ts"])
+        with self.assertRaises(ValueError):
+            self.request("resume", provider="xhs")
+        req = json.dumps({"op": "resume", "confirmed": True, "provider": "xhs"})
+        cli = Path(gate.__file__).resolve().parents[2] / "run_psm.py"
+        check = subprocess.run([sys.executable, "-B", "-X", "utf8", str(cli),
+                                "retrieval", "--db", str(self.db), "rpc"],
+                               input=req, capture_output=True, encoding="utf8")
+        self.assertEqual(check.returncode, 1)
+        self.assertEqual(self.begin()["status"], "blocked")
+        self.assertEqual(self.request("resume", provider="xhs", confirmed=True)["resumed"], 1)
+        self.assertEqual(self.begin()["status"], "running")
+
+    def test_verification_and_restriction_cooldowns_double_cap_and_reset(self):
+        for reason in ("verification", "restricted"):
             with self.subTest(reason=reason):
-                fault = self.end(self.begin(), reason)
-                self.assertTrue(fault["fallback"] and fault["manual"])
-                self.move(2 * 86400)
-                paused = self.detail(WINTER)
-                self.assertEqual(paused["reason"], reason)
-                self.assertTrue(paused["manual"])
-                with self.assertRaises(ValueError):
-                    self.request("resume", provider="xhs")
-                req = json.dumps({"op": "resume", "confirmed": True, "provider": "xhs"})
-                cli = Path(gate.__file__).resolve().parents[2] / "run_psm.py"
-                check = subprocess.run([sys.executable, "-B", "-X", "utf8", str(cli),
-                                        "retrieval", "--db", str(self.db), "rpc"],
-                                       input=req, capture_output=True, encoding="utf8")
-                self.assertEqual(check.returncode, 1)
-                self.assertEqual(self.begin()["status"], "blocked")
-                self.assertEqual(self.request("resume", provider="xhs", confirmed=True)["resumed"], 1)
+                params = {"keyword": reason}
+                ticket = self.begin(params=params)
+                for minutes in (30, 60, 120, 120):
+                    self.assertEqual(ticket["status"], "running")
+                    self.move(2)
+                    result = self.end(ticket, reason)
+                    self.assertTrue(result["fallback"])
+                    self.assertFalse(result.get("manual"))
+                    until = self.clock.timestamp() + minutes * 60
+                    self.assertEqual(self.request("status")["circuits"][0]["until_ts"], until)
+                    self.move(minutes * 60 - 1)
+                    paused = self.detail(WINTER)
+                    self.assertEqual((paused["status"], paused["paused"]), ("blocked", reason))
+                    self.assertFalse(paused["manual"])
+                    self.assertTrue(self.request("status")["circuits"][0]["active"])
+                    self.move(1)
+                    self.assertFalse(self.request("status")["circuits"][0]["active"])
+                    ticket = self.begin(WINTER, params)
+                    self.assertNotIn("paused", ticket)
+                    self.assertNotIn("manual", ticket)
+                self.complete(ticket)
+                self.assertEqual(self.request("status")["circuits"], [])
+
+    def test_half_open_gate_admits_one_business_request_across_distinct_keys(self):
+        provider = "zhihu"
+        search = "zhihu_search"
+        self.complete(self.begin(provider=provider, tool=search))
+        self.end(self.begin(params={"query": "restricted"}, provider=provider, tool=search), "restricted")
+        self.move(1800)
+        # A cache hit and an availability check cannot consume the next real attempt.
+        self.assertEqual(self.begin(provider=provider, tool=search)["status"], "cache")
+        diagnostic = self.begin(provider=provider, tool="zhihu_connection_status", params={})
+        self.assertEqual(diagnostic["status"], "blocked")
+        self.assertEqual(self.request("status")["inflight"], 0)
+        ready = threading.Barrier(2)
+
+        def acquire(task):
+            ready.wait(timeout=5)
+            return self.begin(task, params={"query": task}, provider=provider, tool=search)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            calls = list(pool.map(acquire, (BANK, WINTER)))
+        live, = [c for c in calls if c["status"] == "running"]
+        other, = [c for c in calls if c["status"] != "running"]
+        self.assertIn(other["status"], ("busy", "blocked"))
+        self.assertEqual(self.request("status")["inflight"], 1)
+        self.complete(live)
+        # Normal per-key concurrency resumes after a successful business response.
+        for query in ("first", "second"):
+            ticket = self.begin(params={"query": query}, provider=provider, tool=search)
+            self.assertEqual(ticket["status"], "running")
+
+    def test_upgrade_converts_legacy_permanent_pauses_once_using_latest_failure(self):
+        self.request("status")
+        now = self.clock.timestamp()
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.executemany("""INSERT INTO circuits(provider,reason,consecutive,until_ts)
+                              VALUES(?,?,1,NULL)""",
+                           [("xhs", "verification"), ("zhihu", "restricted"),
+                            ("web", "restricted"), ("firecrawl", "login")])
+            # The first service failed twice in its history, the second is overdue,
+            # and the third has no corresponding call in the old ledger.
+            for uid, provider, tool, reason, ago in (
+                ("older", "xhs", "search_feeds", "verification", 4000),
+                ("latest", "xhs", "search_feeds", "verification", 300),
+                ("expired", "zhihu", "zhihu_search", "restricted", 2000),
+            ):
+                finished = self.clock - dt.timedelta(seconds=ago)
+                started = finished - dt.timedelta(seconds=7)
+                db.execute("""INSERT INTO calls(id,task,provider,tool,status,started,finished)
+                              VALUES(?,?,?,?,?,?,?)""",
+                           (uid, BANK, provider, tool, reason, started.isoformat(), finished.isoformat()))
+        for _ in range(2):
+            rows = {c["provider"]: c for c in self.request("status")["circuits"]}
+            self.assertEqual(rows["xhs"]["until_ts"], now + 1500)
+            self.assertTrue(rows["xhs"]["active"])
+            self.assertFalse(rows["zhihu"]["active"])
+            self.assertEqual(rows["web"]["until_ts"], now + 1800)
+            self.assertIsNone(rows["firecrawl"]["until_ts"])
+            self.move(10)
+        self.assertEqual(self.begin()["status"], "blocked")
+        self.assertEqual(self.begin(provider="zhihu", tool="zhihu_search")["status"], "running")
 
     def test_timeout_backoff_and_success_resets(self):
         for secs in (60, 1800):
@@ -186,7 +275,9 @@ class RetrievalTests(unittest.TestCase):
                 self.assertEqual(self.begin(provider="firecrawl", tool="firecrawl_search")["reason"], reason)
                 with self.assertRaises(ValueError):
                     self.complete(a)
-                self.request("resume", provider="firecrawl", confirmed=True)
+                self.move(86400)
+                self.complete(self.begin(provider="firecrawl", tool="firecrawl_scrape",
+                                         params={"url": "https://example.org/restored"}))
 
     def test_quota_exhaustion_and_generic_failure(self):
         a = self.begin(provider="firecrawl", tool="firecrawl_search")

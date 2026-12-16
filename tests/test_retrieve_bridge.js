@@ -44,8 +44,22 @@ async function test(){
   assert.deepEqual((await b.detail(id,true)).delta.new,['a1','a2']);
   assert.deepEqual((await b.detail(id,true)).delta.new,[]);
   assert.equal(attempts,2);
+  const notice=factory('sichuan_talent_introduction',io);
+  const skip={status:'skipped',reason:'provider_disabled'};
+  assert.deepEqual(await notice.search('成都 实习',{},'招聘公告'),skip);
+  assert.deepEqual(await notice.detail(id,true),skip);
+  assert.deepEqual(await notice.call("zhihu","zhihu_search",{query:"示例"}),skip);
+  assert.equal(attempts,2);
+  assert.equal(web,0);
+  assert.deepEqual((await notice.status()).outages,[]);
+  const air = factory("hainan666",io);
+  assert.equal((await air.search("示例",{},"后备")).reason,"announcement_gap_required");
+  assert.equal((await factory("hainan666",io,"rules").search("成都 实习")).status,"cache");
+  assert.equal(web,0);
   const fallback=await b.search('验证',{},'招聘公告');
   assert.equal(fallback.status,'verification');
+  assert.equal(fallback.manual,false);
+  assert(fallback.retry_at);
   assert.equal(fallback.fallback.status,'success');
   const again=await a.search('不同关键词',{},'招聘公告');
   assert.equal(again.status,'blocked');
@@ -65,6 +79,14 @@ async function test(){
   const faults = (await b.status()).outages;
   assert.deepEqual(faults.map(e=>e.provider).sort(),["xhs","zhihu"]);
   assert.equal(faults.find(e=>e.provider==="zhihu").reason,"tool_unavailable");
+  io.mcp__zhihu__zhihu_search=async()=>({isError:true,content:[{type:"text",text:"登录状态异常"}]});
+  const temporary = await a.call("zhihu","zhihu_search",{query:"示例"});
+  assert.equal(temporary.status,"restricted");
+  assert.equal(temporary.manual,false);
+  io.mcp__bailian_websearch__bailian_web_search=async()=>({isError:true,content:[{type:"text",text:"登录已过期，请先登录"}]});
+  const expired = await a.call("bailian","bailian_web_search",{query:"示例"});
+  assert.equal(expired.status,"login");
+  assert.equal(expired.manual,true);
   console.log('PASS: search, shared cache, reply cursor, verification, alternate source, credits');
 }
 test().finally(()=>{

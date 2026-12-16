@@ -1,6 +1,6 @@
 (// Load as a function in Codex Code Mode. Each instance lasts for one exec cell.
 // Only sanitized public fields cross the RPC boundary; ephemeral handles stay here.
-(task, io = tools) => {
+(task, io = tools, announcementGap = '') => {
   const handles = new Map();
   const utf8 = s => encodeURIComponent(s).replace(/%([a-f\d]{2})/gi, (_,v)=>String.fromCharCode(parseInt(v,16)));
   const b64 = bytes => {
@@ -42,10 +42,10 @@
     return payload;
   }
   function failure(s){
-    if(/安全验证|验证码|扫码验证|人机验证|captcha|security verification/i.test(s))return 'verification';
-    if(/未登录|请先登录|登录失效|登录已过期|not logged|login required|登录状态异常/i.test(s))return 'login';
+    if(/未登录|未登陆|请先登[录陆]|已退出登[录陆]|登[录陆](?:状态)?(?:已)?(?:失效|过期)|not logged|login required|session expired/i.test(s))return 'login';
+    if(/安全验证|需要验证|验证码|扫码验证|人机验证|captcha|security verification/i.test(s))return 'verification';
     if(/quota|insufficient credits|余额不足|额度不足|额度耗尽/i.test(s))return 'quota';
-    if(/触发风控|风控限制|访问受限|操作频繁|安全限制|账号异常|300011|access denied|restricted|too many requests|\b429\b/i.test(s))return 'restricted';
+    if(/触发风控|风控限制|访问受限|操作频繁|安全限制|账号异常|登录状态异常|300011|access denied|restricted|too many requests|\b429\b/i.test(s))return 'restricted';
     if(/超时|timeout|timed out|deadline exceeded/i.test(s))return 'timeout';
     return 'error';
   }
@@ -55,7 +55,7 @@
     const d=r?.structuredContent?.structuredContent??r?.structuredContent??parse(str);
     const data=d?.data??d;
     const msg=d?.error?.message||d?.message||str;
-    if(r?.isError||d?.isError||d?.success===false||d?.error||(!d&&/^(?:错误|Error|Internal Error|失败|❌|访问受限|安全验证|需要验证|请先登录|验证码|触发风控|登录失效|操作频繁)/i.test(str.trim())))
+    if(r?.isError||d?.isError||d?.success===false||d?.error||(!d&&/^(?:错误|Error|Internal Error|失败|❌|访问受限|安全验证|需要验证|请先登录|验证码|触发风控|登录失效|操作频繁|登录状态异常|未登录|已退出登录|登录已过期|登录过期)/i.test(str.trim())))
       return {status:failure(msg)};
     if(p==='xhs'){
       if(t==='search_feeds'&&Array.isArray(data?.feeds)){
@@ -134,7 +134,7 @@
     const canRead=tool!=='get_feed_detail'||handles.has(args.feed_id);
     const fn=provider==='web'?io.web__run:io[prefixes[provider]+tool];
     const missing=typeof fn!=='function';
-    const ticket=await rpc({op:'begin',task,provider,tool,params,
+    const ticket=await rpc({op:'begin',task,provider,tool,params,announcement_gap:announcementGap,
       tool_missing:missing&&!options.cacheOnly,cache_only:missing||!canRead||!!options.cacheOnly});
     if(ticket.status!=='running'){
       if(ticket.reason==='cache_only')ticket.reason=missing?'tool_unavailable':!canRead?'needs_live_search':'cache_only';
@@ -153,6 +153,7 @@
   }
   async function search(keyword, filters={}, fallbackQuery=''){
     const first=await call('xhs','search_feeds',{keyword,filters});
+    if(first.status==='skipped')return first;
     if(!fallbackQuery||['success','cache'].includes(first.status)||first.payload?.items?.length&&first.status==='partial')return first;
     // A separately authored public query only. Do not retry a blocked site.
     if(/小红书|xiaohongshu|xhslink/i.test(fallbackQuery))return first;

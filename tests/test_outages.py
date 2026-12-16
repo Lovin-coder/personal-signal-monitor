@@ -104,7 +104,7 @@ class OutageTests(unittest.TestCase):
         self.assertEqual(self.request("status")["inflight"], 0)
 
     def test_upgrade_imports_active_manual_pause_once_and_ignores_resolved_history(self):
-        self.end(self.begin(), "verification")
+        self.end(self.begin(), "login")
         self.end(self.begin(provider="zhihu"), "login")
         self.request("resume", provider="zhihu", confirmed=True)
         # Strip only the new tables in a disposable test database to simulate the old schema.
@@ -166,7 +166,7 @@ class OutageTests(unittest.TestCase):
         self.assertEqual(self.single()["reason"], "unknown")
 
     def test_claim_is_atomic_and_ambiguous_delivery_is_not_retried(self):
-        self.end(self.begin(), "verification")
+        self.end(self.begin(), "login")
         uid = self.single()["id"]
         barrier = threading.Barrier(2)
 
@@ -209,8 +209,7 @@ class OutageTests(unittest.TestCase):
         self.end(self.begin("still-down", task=BANK), "verification")
         self.assertEqual(self.single("acknowledged")["id"], uid)
         self.assertEqual(self.pending(), [])
-        self.advance()
-        self.request("resume", provider="xhs", confirmed=True)
+        self.advance(1800)
         self.end(self.begin("restored", task=BANK))
         self.assertEqual(self.outages(), [])
         self.advance()
@@ -219,20 +218,53 @@ class OutageTests(unittest.TestCase):
         self.assertNotEqual(new["id"], uid)
         self.assertEqual(self.pending(), [new["id"]])
 
+    def test_restricted_retries_share_one_receipt_until_confirmed_recovery(self):
+        self.end(self.begin(), "verification")
+        uid = self.single()["id"]
+        self.command("claim", uid)
+        self.command("ack", uid, "--receipt", "demo-cooldown")
+        self.advance(1799)
+        self.assertEqual(self.begin(task=BANK)["status"], "blocked")
+        self.advance()
+        self.assertEqual(self.begin(tool="check_login_status")["status"], "blocked")
+        self.assertIsNone(self.single("acknowledged")["recovered_at"])
+        self.end(self.begin(task=BANK), "restricted")
+        event = self.single("acknowledged")
+        self.assertEqual(event["id"], uid)
+        self.assertCountEqual(event["tasks"], [BANK, WINTER])
+        self.assertEqual(self.pending(), [])
+        self.advance(3599)
+        self.assertEqual(self.begin()["status"], "blocked")
+        self.advance()
+        self.end(self.begin("valid"))
+        self.assertEqual(self.outages(), [])
+        self.advance()
+        self.end(self.begin("another", task=BANK), "restricted")
+        new = self.single()
+        self.assertNotEqual(new["id"], uid)
+        self.assertEqual(self.pending(), [new["id"]])
+        self.assertEqual(self.request("status")["circuits"][0]["until_ts"], self.now.timestamp() + 1800)
+
     def test_late_success_and_another_tool_do_not_close_an_outage(self):
         old = self.begin("old", provider="zhihu")
         self.advance()
         self.end(self.begin(provider="zhihu"), "restricted")
         uid = self.single()["id"]
         self.advance()
-        self.request("resume", provider="zhihu", confirmed=True)
         self.end(old)
         self.assertIsNone(self.single()["recovered_at"])
-        self.advance()
+        self.assertEqual(self.begin("during-cooldown", provider="zhihu")["status"], "blocked")
+        self.advance(1799)
         self.end(self.begin(provider="zhihu", tool="global_search"))
+        self.assertIsNone(self.single()["recovered_at"])
+        self.assertEqual(self.request("status")["circuits"][0]["reason"], "restricted")
+        self.end(self.begin("no-items", provider="zhihu"), payload={"items":[]})
+        self.end(self.begin("incomplete", provider="zhihu"), "partial")
+        self.assertFalse(self.request("status")["circuits"][0]["active"])
         self.assertIsNone(self.single()["recovered_at"])
         self.advance()
         self.end(self.begin("new", provider="zhihu"))
+        self.assertEqual(self.request("status")["circuits"], [])
         # A recovery that preceded delivery must not erase the pending disclosure.
         row = self.single()
         self.assertEqual(row["id"], uid)
