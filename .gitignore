@@ -1,0 +1,47 @@
+# Local operations, application materials and credential stores
+/runtime/
+/output/
+/outputs/
+/backup/
+/config/*
+!/config/*.example.json
+*.local.*
+.env
+.env.*
+*.sqlite*
+*.db
+*.db-*
+*.eml
+*.mbox
+*.pdf
+*.pem
+*.key
+*.p12
+*.log
+*.zip
+*.html
+
+# Personal design records, source workflows with live bindings and trial notes
+/archive/
+/design/
+/*.md
+!/README.md
+!/AGENTS.md
+/docs/20??-??-??_*.md
+/workflows/*.md
+!/workflows/public-research.md
+!/workflows/retrieval.md
+!/workflows/outages.md
+
+# Development
+__pycache__/
+*.py[cod]
+.venv/
+.coverage
+.pytest_cache/
+*.egg-info/
+build/
+dist/
+.vscode/
+.idea/
+.DS_Store

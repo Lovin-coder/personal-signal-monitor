@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "personal-signal-monitor"
+version = "0.1.0"
+requires-python = ">=3.10"
+description = "Local inbox, research signals, reviewed outreach and knowledge candidates"
+dependencies = []
+
+[project.scripts]
+psm = "psm.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+psm = ["winter.js"]

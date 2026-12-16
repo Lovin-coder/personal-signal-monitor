@@ -1,0 +1,11 @@
+{
+  "page": "runtime/review.html",
+  "resources": {},
+  "profile": {
+    "heading": "实习岗位",
+    "greeting": "您好！我想申请",
+    "subjectSuffix": "申请",
+    "emailClosing": "请问有何到岗和实习时长要求？感谢查阅！",
+    "dmClosing": "方便告知正式投递方式吗？"
+  }
+}

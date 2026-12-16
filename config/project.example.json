@@ -1,0 +1,10 @@
+{
+  "projectId": "offline-example",
+  "hostId": "local",
+  "name": "PSM offline example",
+  "scope": "parent_directory",
+  "timezone": "Asia/Shanghai",
+  "candidate_limit": 3,
+  "policy": "candidate_only",
+  "ingestion_start": "2026-12-15T00:00:00+08:00"
+}

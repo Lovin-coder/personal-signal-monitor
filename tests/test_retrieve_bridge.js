@@ -1,0 +1,73 @@
+// Offline integration test. Use only synthetic tool outputs and a disposable database.
+const {strict: assert}=require('node:assert');
+const {readFileSync,mkdtempSync,rmSync}=require('node:fs');
+const {join,resolve}=require('node:path');
+const {tmpdir}=require('node:os');
+const {spawnSync}=require('node:child_process');
+const base=resolve(__dirname,'..');
+const factory=eval(readFileSync(join(base,'tools','retrieve.js'),'utf8'));
+const temp=mkdtempSync(join(tmpdir(),'psm-jstest-'));
+const db=join(temp,'calls.sqlite3');
+const rpc=async ({cmd})=>{
+  const enc=cmd.match(/FromBase64String\('([A-Za-z0-9+/=]+)'\)/)[1];
+  const input=Buffer.from(enc,'base64').toString();
+  assert(!input.includes('ephemeral-handle'));
+  const r=spawnSync('python',['-B','-X','utf8',join(base,'run_psm.py'),'retrieval','--db',db,'rpc'],
+    {input,encoding:'utf8'});
+  return {exit_code:r.status,output:r.stdout};
+};
+const packet=d=>({content:[{type:'text',text:JSON.stringify(d)}]});
+async function test(){
+  let attempts=0,web=0;
+  const id='6b0000000000000000000001';
+  const io={exec_command:rpc,
+    mcp__xiaohongshu__search_feeds:async args=>{
+      attempts++;
+      if(args.keyword==='验证')return {isError:true,content:[{type:'text',text:'请完成安全验证'}]};
+      return packet({feeds:[{id,xsecToken:'ephemeral-handle',noteCard:{user:{nickname:'团队'},displayTitle:'岗位'}}]});
+    },
+    mcp__xiaohongshu__get_feed_detail:async args=>{
+      attempts++;
+      assert.equal(args.xsec_token,'ephemeral-handle');
+      return packet({data:{note:{noteId:id,title:'岗位',desc:'说明',interactInfo:{commentCount:2}},
+        comments:{list:[{id:'a1',content:'还招吗',subComments:[{id:'a2',content:'仍然有名额'}]}]}}});
+    },
+    web__run:async()=>{web++;return '公开来源 (https://example.org/post)\n文档摘要'},
+    mcp__codex_apps__firecrawl_firecrawl_scrape:async()=>packet({data:{markdown:'活动',metadata:{creditsUsed:2}}})};
+  const a=factory('winter_internship',io),b=factory('bank_and_cmb_internship',io);
+  const search=await a.search('成都  实习');
+  assert.equal(search.status,'success');
+  assert(!JSON.stringify(search).includes('ephemeral-handle'));
+  assert.equal((await b.search('成都 实习')).status,'cache');
+  const d=await a.detail(id,true);
+  assert.equal(d.payload.comments[1].parent_id,'a1');
+  assert.deepEqual((await b.detail(id,true)).delta.new,['a1','a2']);
+  assert.deepEqual((await b.detail(id,true)).delta.new,[]);
+  assert.equal(attempts,2);
+  const fallback=await b.search('验证',{},'招聘公告');
+  assert.equal(fallback.status,'verification');
+  assert.equal(fallback.fallback.status,'success');
+  const again=await a.search('不同关键词',{},'招聘公告');
+  assert.equal(again.status,'blocked');
+  assert.equal(again.fallback.status,'cache');
+  assert.equal(attempts,3);
+  assert.equal(web,1);
+  const fc=await a.call("firecrawl","firecrawl_scrape",{url:'https://example.org'});
+  assert.equal(fc.units,2);
+  assert.equal(fc.unit,'credits');
+  assert.equal((await a.credit(fc.id,'活动/2027/首次')).credited,true);
+  assert.equal((await b.call("firecrawl","firecrawl_scrape",{url:'https://example.org'})).status,'cache');
+  const unavailable = await b.call("zhihu","zhihu_search",{query:"示例"},{cacheOnly:true});
+  assert.equal(unavailable.status,"blocked");
+  assert.equal((await b.status()).outages.length,1);
+  const missing = await a.call("zhihu","zhihu_search",{query:"示例"});
+  assert.equal(missing.reason,"tool_unavailable");
+  const faults = (await b.status()).outages;
+  assert.deepEqual(faults.map(e=>e.provider).sort(),["xhs","zhihu"]);
+  assert.equal(faults.find(e=>e.provider==="zhihu").reason,"tool_unavailable");
+  console.log('PASS: search, shared cache, reply cursor, verification, alternate source, credits');
+}
+test().finally(()=>{
+  assert(resolve(temp).startsWith(join(resolve(tmpdir()),'psm-jstest-')));
+  rmSync(temp,{recursive:true,force:true});
+}).catch(e=>{console.error(e);process.exitCode=1});
