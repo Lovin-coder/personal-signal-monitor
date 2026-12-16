@@ -12,9 +12,9 @@ function reviewDiff(list, baseline, read) {
   return changes;
 }
 
-function reviewDeltaText(changes){
+function reviewDeltaText(changes,label='寒假实习'){
   if(!changes.length)return '';
-  const lines=['寒假实习审核增量 · '+changes.length+' 项 · 仅供核对，不授权发送'];
+  const lines=[label+'审核增量 · '+changes.length+' 项 · 仅供核对，不授权发送'];
   for(const {r,pair,before} of changes){
     const id=r.winter?r.idx:String(r.idx).padStart(2,'0');
     const action=before[0]===pair[0]?pair[0]+'（改备注）':before[0]+' → '+pair[0];
@@ -30,7 +30,7 @@ function reviewCheckpoint(base, changes, text, at) {
   return {base:next,text,at};
 }
 
-function mountReviewTransfer(){
+function mountReviewTransfer({label='寒假实习',format='winter-review/1',anchor='winter-nav'}={}){
   const root=$('summary').parentElement;
   const storageKey=key+'-increment-v1';
   const initial={};
@@ -75,8 +75,8 @@ function mountReviewTransfer(){
     pending=null;paint();message('仍保留全部未交接的变化');
   });
   box.append(title,hint,preview,actions,info,syncInfo);
-  $('winter-nav').before(box);
-  const tip=$('winter-nav').querySelector('.sub'); if(tip)tip.textContent='仅记录审核选择。点击岗位链接不会自动投递。';
+  $(anchor).before(box);
+  const tip=$(anchor).querySelector('.sub'); if(tip)tip.textContent='仅记录审核选择。点击岗位链接不会自动投递。';
   root.style.flexWrap='wrap';
   async function put(txt){
     try{await navigator.clipboard.writeText(txt);return true}catch{}
@@ -84,9 +84,9 @@ function mountReviewTransfer(){
     document.body.append(t);
     try{t.select();return document.execCommand('copy')===true}catch{return false}finally{t.remove()}
   }
-  function download(txt,label){
+  function download(txt,suffix){
     const url=URL.createObjectURL(new Blob(['\ufeff',txt],{type:'text/plain;charset=utf-8'}));
-    const a=newEl('a',{href:url,download:'寒假实习_'+label+'_'+new Date().toISOString().replace(/\D/g,'').slice(0,17)+'.txt'});
+    const a=newEl('a',{href:url,download:label+'_'+suffix+'_'+new Date().toISOString().replace(/\D/g,'').slice(0,17)+'.txt'});
     try{document.body.append(a);a.click()}finally{a.remove();setTimeout(()=>URL.revokeObjectURL(url),5000)}
   }
   function paint(){
@@ -98,7 +98,7 @@ function mountReviewTransfer(){
     manual.hidden=cancel.hidden=!pending;
     title.textContent='变更预览与同步　·　'+(n?n+' 项待交接':'暂无变化')+
       (checkpoint.at?'　·　上次 '+checkpoint.at:'');
-    preview.value=reviewDeltaText(changes)||'目前没有待交接的改动。新岗位尚未审核时不计入增量。';
+    preview.value=reviewDeltaText(changes,label)||'目前没有待交接的改动。新岗位尚未审核时不计入增量。';
     for(const b of [$('summary'),$('export'),last])b.style.opacity=b.disabled?'0.52':'1';
   }
   function commit(batch,txt){
@@ -112,7 +112,7 @@ function mountReviewTransfer(){
   async function transfer(type){
     if(working)return;
     const rows=diff();if(!rows.length)return;
-    const batch={rows,text:reviewDeltaText(rows)};
+    const batch={rows,text:reviewDeltaText(rows,label)};
     working=true;paint();
     try{
       if(type==='copy'){
@@ -131,7 +131,7 @@ function mountReviewTransfer(){
   // Optional user-granted single-file mirroring. No directory enumeration, server,
   // or automatic access to existing files. The handle lives only in this tab.
   let handle=null, delayed, chain=Promise.resolve(), priorText=null;
-  const syncName='寒假实习_审核同步.json';
+  const syncName=label+'_审核同步.json';
   const canSync=typeof window.showSaveFilePicker==='function';
   const syncButton=button('syncReviews','连接本机同步文件',async()=>{
     if(handle){clearTimeout(delayed);queueWrite();await chain;if(!handle)return;handle=null;syncButton.textContent='连接本机同步文件';
@@ -144,7 +144,7 @@ function mountReviewTransfer(){
       const existing=await file.text();
       if(existing){
         const old=JSON.parse(existing);
-        if(old.format!=='winter-review/1'||old.batch!==key||!Array.isArray(old.reviews))throw Error('occupied');
+        if(old.format!==format||old.batch!==key||!Array.isArray(old.reviews))throw Error('occupied');
         const now=mirror();
         if(JSON.stringify(old.reviews)!==JSON.stringify(now.reviews)&&
            !confirm('已有同批次的同步文件，内容不同。用当前页面的审核选择和备注覆盖这份同步文件吗？'))return;
@@ -160,7 +160,7 @@ function mountReviewTransfer(){
     syncButton.onclick=((connect)=>async()=>{box.open=true;await connect()})(syncButton.onclick);
   }
   function mirror(){
-    return {format:'winter-review/1',batch:key,updated:new Date().toISOString(),reviews:reviews.map(r=>{
+    return {format,batch:key,updated:new Date().toISOString(),reviews:reviews.map(r=>{
       const {state,txt}=get(r.idx);
       return {id:String(r.idx),state,txt:txt||''};
     }).filter(r=>r.state!=='待审核'||r.txt)};
@@ -193,4 +193,5 @@ function mountReviewTransfer(){
   document.addEventListener('click',ev=>{if(ev.target.closest('[data-state]'))changed()});
   window.addEventListener('storage',e=>{if(e.key===storageKey){readCheckpoint();paint()}});
   paint();
+  return changed;
 }

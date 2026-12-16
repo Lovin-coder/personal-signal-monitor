@@ -58,6 +58,9 @@ async function main(){
   await assert.rejects(audit("other",true,io),/Unknown/);
   assert.deepEqual(await audit(task,true,io),{task,turns:1,added:1,updated:0,unchanged:0});
   assert.deepEqual(io.state,{reads:2,writes:1});
+  const ro = fake(binding);
+  assert.deepEqual(await audit(task,true,ro,true),[[startedAt,startedAt+1,0]]);
+  assert.deepEqual(ro.state,{reads:2,writes:0});
   console.log("PASS: local bindings, project boundary, pagination, metadata only");
 }
 main().catch(e=>{console.error(e); process.exitCode=1});

@@ -1,4 +1,4 @@
-(async (task, full=false, io=tools) => {
+(async (task, full=false, io=tools, spansOnly=false) => {
   // Work from the parent workspace. Keep private thread and path bindings local.
   const allowed=new Set(['hainan666','sichuan_talent_introduction','winter_internship',
     'bank_and_cmb_internship','state_owned_recruitment','high_match_job_scan','interview_inbox']);
@@ -20,6 +20,7 @@
      ![binding.since,binding.until].every(x=>typeof x==='string'&&/(?:Z|[+-]\d\d:\d\d)$/.test(x)))
     throw Error("Missing or invalid local audit binding");
   const stats={task,turns:0,added:0,updated:0,unchanged:0};
+  const spans=[];
   async function read(opts){
     const r=await io.mcp__codex_app__read_thread({threadId,hostId:'local',includeOutputs:false,
         turnLimit:full?10:2,itemLimit:100,maxOutputCharsPerItem:0,...opts});
@@ -49,7 +50,12 @@
         part=await read({itemCursor:part.nextItemCursor});
         if(part.threadId!==threadId||part.turnId!==t.id)throw Error("Pagination mismatch");
       }while(true);
-      if(!interactive){stats.turns++;rows.push(...batch)}
+      if(!interactive){
+        if(spansOnly){
+          const xhs=new Set(batch.filter(b=>b.server.replace(/^mcp__/,'')==='xiaohongshu').map(b=>b.id));
+          spans.push([t.startedAt,t.completedAt,xhs.size]);
+        }else{stats.turns++;rows.push(...batch)}
+      }
     }
     for(let i=0;i<rows.length;i+=30){
       const j=JSON.stringify(rows.slice(i,i+30));
@@ -61,5 +67,5 @@
     }
     cursor=page.page.nextCursor;
   }while(full&&cursor&&!done);
-  return stats;
+  return spansOnly?spans:stats;
 })

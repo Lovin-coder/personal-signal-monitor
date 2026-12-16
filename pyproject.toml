@@ -16,4 +16,4 @@ psm = "psm.__main__:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-psm = ["winter.js", "handoff.js"]
+psm = ["winter.js", "handoff.js", "jobs.js", "jobs.html.in"]

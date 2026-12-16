@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>岗位投递审核 · PSM</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#192f38;--dim:#566c72;--line:#d7e1e2;--teal:#086858;--pale:#e4f4ee}
+body{margin:0;background:#f2f5f5;color:var(--ink);font:14px/1.65 "Microsoft YaHei UI",sans-serif}
+header{background:#112f38;color:white;border-bottom:4px solid #4bb098}
+.wrap{max-width:1440px;margin:auto;padding:0 3vw}
+header .wrap,.row,.toolbar,.action,.foot{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+header .wrap,.row,.foot{justify-content:space-between}
+header .wrap{padding-block:21px}
+h1,h2,h3,p{margin:0}
+h1{font-size:23px;letter-spacing:1px}
+h1 small{font:700 14px monospace;color:#89dfc9;letter-spacing:2px;margin-right:14px;border-right:1px solid #53747a;padding-right:14px}
+header p{color:#b7d3d4;font-size:12px;margin-top:4px}
+button,input,select,textarea,.link{font:inherit;color:inherit;background:white;border:1px solid #c8d6d8;border-radius:8px;padding:8px 13px;min-width:0}
+button,.link,summary,select{cursor:pointer}
+button:disabled{cursor:default}
+button:hover:enabled,.link:hover{border-color:var(--teal);color:var(--teal);background:#f0faf7}
+button[aria-pressed=true],.primary,.link.primary{color:white;background:var(--teal);border-color:var(--teal)}
+header button{background:#244650;border-color:#54737a;font-size:13px}
+header #summary{background:#a8edda;color:#0f3b35;border-color:transparent}
+details{margin:12px 0;color:var(--dim);font-size:13px}
+details[open],aside,article{border:1px solid var(--line);background:white;border-radius:14px}
+details[open]{padding:14px 20px}
+details :is(textarea,p){margin:8px 0}
+#tabs{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px}
+#tabs button{display:flex;align-items:center;justify-content:space-between;flex:1 1 auto;gap:12px;text-align:left}
+#tabs b{font:600 22px/1.4 system-ui}
+.toolbar{margin-bottom:16px}
+input[type=search]{flex:1;min-width:210px}
+main{display:grid;grid-template-columns:minmax(330px,36%) minmax(0,1fr);gap:18px;align-items:start;margin-bottom:22px}
+aside{overflow:hidden}
+aside>.row{padding:12px 16px;background:#fafcfc;border-bottom:1px solid var(--line)}
+#list{overflow:auto;max-height:calc(100vh - 345px);min-height:310px}
+#list button{display:block;width:100%;padding:14px 16px;border:0;border-bottom:1px solid #e7eded;text-align:left;border-radius:0;border-left:4px solid transparent;overflow-wrap:anywhere}
+#list button[aria-current=true]{background:var(--pale);border-left-color:var(--teal)}
+#list strong{display:block;margin:4px 0;font-size:15px}
+#list .row,.small,.sub,.foot,#stored{font-size:12px;color:var(--dim)}
+.badge{display:inline-block;padding:2px 8px;background:#edf2f4;color:#425c68;border-radius:5px;font-size:12px}
+.good{background:var(--pale);color:var(--teal)}
+.warn{background:#fff0dd;color:#954a0e}
+article{padding:22px 26px;overflow-wrap:anywhere}
+h2{margin:12px 0 3px;font-size:clamp(20px,1.6vw,26px);line-height:1.4}
+h3{font-size:15px}
+#org{color:var(--dim)}
+section{padding-top:15px;margin-top:16px;border-top:1px solid var(--line)}
+#facts p{margin:7px 0;line-height:1.85}
+#facts b{margin-right:10px;color:var(--teal)}
+#links,#states{margin:12px 0}
+.link{text-decoration:none;display:inline-block}
+textarea{width:100%;resize:vertical;display:block;margin-top:8px}
+.foot{margin-top:10px}
+.empty{padding:36px 22px;color:var(--dim);text-align:center}
+#notice{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);border-radius:9px;background:#133a40;color:white;padding:12px 22px;box-shadow:0 4px 18px #18313730}
+#notice:empty{display:none}
+#stored.alert{color:#a13f16}
+@media(max-width:840px){main{grid-template-columns:1fr}#list{max-height:29vh;min-height:0}article{padding:16px}#tabs{gap:6px}#tabs button{font-size:13px;gap:5px;padding:6px 10px}#tabs b{font-size:17px}select{max-width:100%;flex:auto}.toolbar{gap:6px}header .wrap{padding-block:14px}}
+</style>
+</head>
+<body>
+<header><div class="wrap">
+<div><h1><small>PSM</small>岗位投递审核</h1><p id="caption">本机公开岗位 · 北京时间</p></div>
+<div class="action"><button id="summary">复制增量</button><button id="export">导出增量</button></div>
+</div></header>
+<div class="wrap">
+<nav id="tabs" aria-label="工作清单"></nav>
+<div class="toolbar">
+<input type="search" id="query" aria-label="搜索岗位" placeholder="搜索单位、城市、岗位、编号或备注">
+<select id="task" aria-label="任务"><option value="">全部任务</option><option value="SC">四川人才引进</option><option value="SOE">央国企及银行</option><option value="FIT">高匹配扫描</option></select>
+<select id="status" aria-label="审核选择"><option value="">全部审核状态</option></select>
+<select id="period" aria-label="收录变化"><option value="">全部时间</option><option value="1">24 小时内新收录</option><option value="7">7 天内新收录</option><option value="changed">审核后有更新</option></select>
+<select id="sort" aria-label="排序"><option value="recent">最近更新优先</option><option value="due">截止时间优先</option><option value="priority">P0 / P1 / P2 优先</option></select>
+<button id="reset">重置筛选</button>
+</div>
+<main>
+<aside><div class="row"><strong id="count"></strong><span class="small">按岗位去重</span></div><div id="list"></div></aside>
+<article>
+<div class="row"><div class="action" id="tags"></div><span id="number" class="small"></span></div>
+<h2 id="title">请选择岗位</h2><p id="org"></p>
+<section id="facts"></section>
+<div id="links" class="action"></div><p id="hint" class="sub"></p>
+<section id="review">
+<div class="row"><h3>我的审核意见</h3><span role="status" id="stored"></span></div>
+<div id="states" class="action"></div>
+<label for="memo">跟进备注</label>
+<textarea id="memo" rows="3" placeholder="需要核实的条件、准备材料、下一步和跟进日期…"></textarea>
+<div class="foot"><span>仅本人标记已投。网页不会提交申请或发送邮件。</span><div class="action"><button id="prev">上一条</button><button id="next">下一条</button></div></div>
+</section>
+</article>
+</main>
+</div>
+<div id="notice" role="status"></div>
+<!--DATA-->
+<script>
+/*SCRIPTS*/
+</script>
+</body>
+</html>

@@ -4,7 +4,7 @@ from . import __version__
 
 
 def main(argv=None):
-    modules = ("knowledge", "signals", "winter_review", "inbox", "outreach", "retrieval", "outages", "check", "watch")
+    modules = ("knowledge", "signals", "winter_review", "job_review", "inbox", "outreach", "retrieval", "outages", "check", "watch")
     cli = argparse.ArgumentParser(prog="psm", description="PSM 个人任务与资料管理")
     cli.add_argument("--version", action="version", version=__version__)
     cli.add_argument("command", choices=modules)
