@@ -18,18 +18,36 @@ TASKS = {"sichuan_talent_introduction": "SC", "state_owned_recruitment": "SOE",
          "high_match_job_scan": "FIT"}
 PAGE = Path("runtime/岗位投递审核.html")
 START = '<script type="application/json" id="job-data">'
-FIELDS = {"entry", "method", "fit", "conditions", "priority", "verify"}
+FIELDS = {"entry", "entry_kind", "entry_source", "method", "fit", "conditions", "priority", "verify"}
+DETAIL_FIELDS = {
+    "job_code", "employment", "headcount", "duties", "degree", "major", "graduation",
+    "requirements", "assessment", "availability", "application_period", "materials",
+    "pay", "evidence",
+}
 
 
 def metadata(data):
     require(isinstance(data, dict) and data.keys() <= FIELDS, "岗位审核字段不支持")
     extra = {k: field(data, k) for k in sorted(data) if data[k]}
-    if "entry" in extra:
-        extra["entry"] = public_link(extra["entry"])
-        require(extra["entry"], "须提供公开报名链接")
+    for name in ("entry", "entry_source"):
+        if name in extra:
+            extra[name] = public_link(extra[name])
+            require(extra[name], "须提供公开的报名链接或办理依据")
+    if "entry_kind" in extra:
+        require(extra["entry_kind"] in ("direct", "instructions"), "不支持的报名入口类型")
+        require("entry" in extra, "已核实的入口类型需提供公开链接")
+        if extra["entry_kind"] == "instructions":
+            require("method" in extra, "投递说明需注明公开办理步骤")
+    if "entry_source" in extra:
+        require("entry" in extra, "待核线索的来源请填写在岗位证据中")
     if "priority" in extra:
         require(extra["priority"] in ("P0", "P1", "P2"), "优先级无效")
     return extra
+
+
+def detail_fields(data):
+    require(isinstance(data, dict) and data.keys() <= DETAIL_FIELDS, "岗位详情字段不支持")
+    return {k: field(data, k) for k in sorted(data) if data[k]}
 
 
 def scan_details(scan):
@@ -38,11 +56,15 @@ def scan_details(scan):
     require(isinstance(scan, dict) and scan.get("task") in TASKS, "只接受三类岗位扫描")
     result = {}
     for raw in scan.get("items", []):
-        if raw.get("kind") != "job" or "review" not in raw:
+        if raw.get("kind") != "job" or not ({"review", "details"} & raw.keys()):
             continue
         item = signals.normalize(raw, scan["task"])
         fp = hashlib.sha256(json.dumps(item, sort_keys=True).encode()).hexdigest()
-        result[fp] = metadata(raw["review"])
+        fields = result.setdefault(fp, {})
+        if "review" in raw:
+            fields["extra"] = metadata(raw["review"])
+        if "details" in raw:
+            fields.setdefault("details", {}).update(detail_fields(raw["details"]))
     return result
 
 
@@ -66,18 +88,23 @@ def collect(db, prior, scan):
     jobs = []
     for r in rows:
         fp = r["fingerprint"]
-        extra = supplied[fp] if fp in supplied else metadata(prior.get(fp, {}))
+        previous, current = prior.get(fp, {}), supplied.get(fp, {})
+        extra = metadata(current.get("extra", previous.get("extra", {})))
+        details = detail_fields({**previous.get("details", {}), **current.get("details", {})})
         source = public_link(r["url"])
         org, batch, city, role = (r["key"].split("/", 3) + [""] * 3)[:4]
         tasks = [code for task, code in TASKS.items() if task in r["tasks"].split(",")]
         alert = ("PSM" + TASKS[r["origin"]] + str(r["alert"])
                  if r["alert"] and r["origin"] in TASKS else "")
-        jobs.append(dict(idx="JOB" + str(r["first_id"]), key=r["key"], org=org, batch=batch,
-                         loc=city, role=role, name=org + " · " + r["title"], title=r["title"],
-                         tasks=tasks, alert=alert, summary=r["summary"], official=r["source"]=="official",
-                         url=source, locator="" if source else r["url"], published=r["published_at"],
-                         due=r["valid_until"], seen=r["seen"], updated=r["first_seen"],
-                         revision=r["revision"], fp=fp, extra=extra))
+        job = dict(idx="JOB" + str(r["first_id"]), key=r["key"], org=org, batch=batch,
+                   loc=city, role=role, name=org + " · " + r["title"], title=r["title"],
+                   tasks=tasks, alert=alert, summary=r["summary"], official=r["source"]=="official",
+                   url=source, locator="" if source else r["url"], published=r["published_at"],
+                   due=r["valid_until"], seen=r["seen"], updated=r["first_seen"],
+                   revision=r["revision"], fp=fp, extra=extra)
+        if details:
+            job["details"] = details
+        jobs.append(job)
     return jobs
 
 
@@ -105,7 +132,7 @@ def render_page(page, db_path, scan, check):
         text = original.decode("utf-8")
         require(text.count(START) == 1 and text.endswith("</html>\n"), "无法识别原审核页，未覆盖")
         old = json.loads(text.split(START)[1].split("</script>", 1)[0])
-    prior = {r["fp"]: r["extra"] for r in old}
+    prior = {r["fp"]: {"extra": r["extra"], "details": r.get("details", {})} for r in old}
     with closing(sqlite3.connect(db_path.resolve().as_uri()+"?mode=ro", uri=True)) as db:
         db.row_factory = sqlite3.Row
         jobs = collect(db, prior, scan)

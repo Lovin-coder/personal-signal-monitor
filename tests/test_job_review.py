@@ -62,6 +62,16 @@ class JobReviewTest(unittest.TestCase):
         self.assertNotEqual(latest["alert"], first["alert"])
         self.assertEqual(latest["due"], "2030-02-01T23:59:59+08:00")
 
+    def test_regenerated_page_keeps_review_editor_viewport(self):
+        self.add(SC, ONE)
+        jobs.sync(self.page, self.db)
+        self.add(SC, dict(ONE, source="official", change="延期", deadline="2030-02-01"))
+        self.assertTrue(jobs.sync(self.page, self.db)["updated"])
+        html = self.page.read_text(encoding="utf8")
+        self.assertIn("function reviewEditorViewport(field)", html)
+        self.assertIn("sameRecord?reviewEditorViewport(memo):null", html)
+        self.assertIn("if(sameRecord)restoreReviewEditorViewport(memo,position)", html)
+
     def test_untrusted_input_and_recovery(self):
         text = "</script><script>alert(1)</script>"
         scan = self.add(SC, dict(ONE, title=text, url="", locator="平台及发布时间待核"))
@@ -78,6 +88,69 @@ class JobReviewTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             jobs.sync(self.page, self.db)
         self.assertEqual(self.page.read_bytes(), original)
+
+    def test_application_instructions_and_fallback_update_same_job(self):
+        scan = self.add(SC, ONE)
+        original_db = self.db.read_bytes()
+        review = {"entry_kind": "instructions", "entry": "https://example.org/notice#apply",
+                  "entry_source": "https://example.org/campaign",
+                  "method": "打开公告的报名章节，按指定渠道提交"}
+        scan["items"][0] = dict(ONE, review=review)
+        jobs.sync(self.page, self.db, scan)
+        first, = self.read()
+        self.assertEqual(first["extra"], review)
+
+        for invalid in (dict(review, entry_kind="other"), dict(review, method=""),
+                        dict(review, entry=""), dict(review, entry_source="javascript:1")):
+            scan["items"][0]["review"] = invalid
+            with self.assertRaises(ValueError):
+                jobs.sync(self.page, self.db, scan)
+
+        scan["items"][0]["review"] = {"entry": "https://example.org/portal?job=7",
+                                      "entry_kind": "direct"}
+        self.assertEqual(jobs.sync(self.page, self.db, scan)["updated"], [first["idx"]])
+        scan["items"][0]["review"] = {"verify": "入口待核，旧链接失效"}
+        self.assertEqual(jobs.sync(self.page, self.db, scan)["updated"], [first["idx"]])
+        latest, = self.read()
+        self.assertEqual(latest["extra"], {"verify": "入口待核，旧链接失效"})
+        self.assertEqual(latest["url"], ONE["url"])
+        self.assertEqual(self.db.read_bytes(), original_db)
+
+    def test_detail_only_scan_preserves_entry_and_does_not_cross_evidence_versions(self):
+        review = {"entry": "https://example.org/apply", "priority": "P1"}
+        scan = self.add(SC, dict(ONE, review=review))
+        jobs.sync(self.page, self.db, scan)
+        first, = self.read()
+        original_db = self.db.read_bytes()
+        details = {"degree": "硕士及以上", "headcount": "需求表1人，正式名额待核",
+                   "graduation": "2027届双证时限待核", "job_code": "J1"}
+        scan["items"] = [dict(ONE, details=details)]
+        result = jobs.sync(self.page, self.db, scan)
+        self.assertEqual(result["added"], [])
+        self.assertEqual(result["updated"], [first["idx"]])
+        latest, = self.read()
+        self.assertEqual(latest["details"], details)
+        self.assertEqual(latest["extra"], review)
+        self.assertEqual(latest["fp"], first["fp"])
+        self.assertFalse(jobs.sync(self.page, self.db, scan, check=True)["changed"])
+        self.assertFalse(jobs.sync(self.page, self.db)["changed"])
+        self.assertEqual(self.db.read_bytes(), original_db)
+        scan["items"][0]["details"] = {"assessment": "材料筛选后面试"}
+        jobs.sync(self.page, self.db, scan)
+        enriched, = self.read()
+        self.assertEqual(enriched["details"], dict(details, assessment="材料筛选后面试"))
+        self.assertEqual(enriched["extra"], review)
+        before = self.page.read_bytes()
+        scan["items"][0]["details"] = dict(details, undocumented="bad")
+        with self.assertRaises(ValueError):
+            jobs.sync(self.page, self.db, scan)
+        self.assertEqual(self.page.read_bytes(), before)
+        self.add(SC, dict(ONE, source="official", change="资格变更"))
+        jobs.sync(self.page, self.db)
+        latest, = self.read()
+        self.assertEqual(latest["idx"], first["idx"])
+        self.assertNotIn("details", latest)
+        self.assertEqual(latest["extra"], {})
 
     def test_concurrent_scans_preserve_both_sets_of_review_fields(self):
         scans = [

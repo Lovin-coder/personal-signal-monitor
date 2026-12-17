@@ -1,3 +1,17 @@
+function reviewEditorViewport(field){
+  return field&&{top:field.scrollTop,left:field.scrollLeft,start:field.selectionStart,
+    end:field.selectionEnd,direction:field.selectionDirection,focused:document.activeElement===field};
+}
+
+function restoreReviewEditorViewport(field,position){
+  if(!field||!position)return;
+  if(position.focused&&document.activeElement!==field)field.focus({preventScroll:true});
+  if(field.selectionStart!==position.start||field.selectionEnd!==position.end||field.selectionDirection!==position.direction)
+    field.setSelectionRange(position.start,position.end,position.direction);
+  field.scrollTop=position.top;
+  field.scrollLeft=position.left;
+}
+
 // A checkpoint tracks the user's state and memo only. Search, ranking, expiry,
 // source changes, and alert aliases never create changes on their own.
 function reviewDiff(list, baseline, read) {
