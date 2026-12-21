@@ -52,7 +52,7 @@
       }while(true);
       if(!interactive){
         if(spansOnly){
-          const xhs=new Set(batch.filter(b=>b.server.replace(/^mcp__/,'')==='xiaohongshu').map(b=>b.id));
+          const xhs=new Set(batch.filter(b=>/^(?:mcp__)?xiaohongshu(?:_b)?$/.test(b.server)).map(b=>b.id));
           spans.push([t.startedAt,t.completedAt,xhs.size]);
         }else{stats.turns++;rows.push(...batch)}
       }

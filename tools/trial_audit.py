@@ -24,7 +24,7 @@ FIELDS = {"id", "server", "tool", "status", "started"}
 STATES = ("completed", "failed", "cancelled", "running", "unknown")
 ALIASES = {"inprogress": "running", "in_progress": "running", "pending": "running",
            "canceled": "cancelled", "interrupted": "cancelled"}
-PROVIDERS = {"xiaohongshu": "xhs", "bailian_websearch": "bailian",
+PROVIDERS = {"xiaohongshu": "xhs", "xiaohongshu_b": "xhs", "bailian_websearch": "bailian", "baidu_search":"baidu",
              "netease_mail_mcp": "netease"}
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS tool_audit(
@@ -72,6 +72,8 @@ def normalize(row):
                     tool = tool[len(prefix) + 1:]
                     break
     server, tool = label(server), label(tool)
+    if server == "baidu_search" and tool == "baidu_web_fetch":
+        server = "baidu_fetch"
     return sha256(ident.encode()).hexdigest(), PROVIDERS.get(server, server), tool, state, started
 
 

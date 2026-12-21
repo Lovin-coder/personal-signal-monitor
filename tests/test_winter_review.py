@@ -36,6 +36,19 @@ class WinterTests(unittest.TestCase):
         self.assertTrue(text.startswith("before") and text.endswith("after"))
         return w.json.loads(text.split(w.START)[1].split("</script>")[0])
 
+    def test_sync_script_resolves_from_nested_review_page(self):
+        from unittest.mock import patch
+        from urllib.parse import urljoin
+        root = self.page.parent / "project"
+        page = self.page.parent / "output/pdf/寒假 批次/review.html"
+        page.parent.mkdir(parents=True)
+        page.write_bytes(self.page.read_bytes())
+        with patch.object(w, "ROOT", root):
+            w.sync(page, self.db, profile={})
+        src = page.read_text("utf8").split(' src="')[1].split('"')[0]
+        self.assertEqual(urljoin(page.as_uri(), src),
+                         (root / "runtime/review-sync-winter.js").as_uri())
+
     def test_platform_repeat_upgrade_and_receipt(self):
         self.observe(ROLE, ROLE)
         self.assertTrue(w.sync(self.page, self.db, check=True)["changed"])
@@ -119,6 +132,52 @@ class WinterTests(unittest.TestCase):
             w.metadata({"entry":"https://example.org/abc?xsec_token=test"})
         with self.assertRaises(ValueError):
             w.metadata({"method":"test@example.org"})
+
+    def test_local_topic_resume_uses_a_pdf_basename(self):
+        config = self.page.with_suffix(".json")
+        resource = {"href": "reports/details.html", "label": "课题分析",
+                    "resume": {"topic": "智能体工作流", "filename": "智能体（个人项目版）.pdf"}}
+        settings = {"page": str(self.page), "profile": dict.fromkeys(w.PROFILE_FIELDS, ""),
+                    "resources": {"PSMWIN1": resource}}
+        config.write_text(w.json.dumps(settings), encoding="utf8")
+        self.assertEqual(w.review_settings(config)[1]["resources"]["PSMWIN1"], resource)
+        resource["resume"]["filename"] = "../other.pdf"
+        config.write_text(w.json.dumps(settings), encoding="utf8")
+        with self.assertRaises(ValueError):
+            w.review_settings(config)
+
+    def test_inline_research_survives_regeneration(self):
+        config = self.page.with_suffix(".json")
+        note = {"title": "课题分析", "summary": "合成数据 <示例>",
+                "sections": [["可复用", "回放"]], "links": [["公开章程", "https://example.org/rules"]],
+                "chapters": [{"title": "验收", "sections": [["步骤", "测试 <文本>"]],
+                              "links": [["公开示例", "https://example.org/test"]]}]}
+        comparison = {"title": "课题对比", "summary": "按同一口径比较",
+                      "rows": [["PSMWIN1", "示例岗", "回放", "实验", "期限"]],
+                      "sections": []}
+        settings = {"page": str(self.page), "profile": dict.fromkeys(w.PROFILE_FIELDS, ""),
+                    "researchNotes": {"PSMWIN1": note}, "researchComparison": comparison}
+        config.write_text(w.json.dumps(settings), encoding="utf8")
+        _, profile = w.review_settings(config)
+        self.observe(ROLE)
+        w.sync(self.page, self.db, profile=profile)
+        html = self.page.read_text(encoding="utf8")
+        start = html.split('<script type="application/json" id="winter-profile">', 1)[1]
+        rendered = w.json.loads(start.split("</script>", 1)[0])
+        self.assertEqual(rendered["researchNotes"]["PSMWIN1"], note)
+        self.assertEqual(rendered["researchComparison"], comparison)
+        self.assertNotIn("合成数据 <示例>", html)
+        self.assertNotIn("测试 <文本>", html)
+        self.assertFalse(w.sync(self.page, self.db, check=True, profile=profile)["changed"])
+        note["chapters"][0]["links"] = [["无效来源", "javascript:alert(1)"]]
+        config.write_text(w.json.dumps(settings), encoding="utf8")
+        with self.assertRaises(ValueError):
+            w.review_settings(config)
+        del note["chapters"]
+        note["links"] = [["危险入口", "javascript:alert(1)"]]
+        config.write_text(w.json.dumps(settings), encoding="utf8")
+        with self.assertRaises(ValueError):
+            w.review_settings(config)
 
 
 if __name__ == "__main__":

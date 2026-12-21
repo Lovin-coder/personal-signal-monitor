@@ -7,10 +7,11 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import sqlite3
 import sys
 from tempfile import NamedTemporaryFile
-from urllib.parse import unquote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 from . import signals
 from .signals import require, field
@@ -25,7 +26,7 @@ TASK = "winter_internship"
 CHANNELS = {"platform": "平台投递", "official": "官网投递", "email": "邮件投递",
             "dm": "私信咨询", "verify": "入口待核"}
 PLATFORMS = {"shixiseng.com": "实习僧", "nowcoder.com": "牛客", "zhipin.com": "BOSS直聘",
-             "zhaopin.com": "智联招聘", "51job.com": "前程无忧"}
+             "zhaopin.com": "智联招聘", "51job.com": "前程无忧", "tanzhi.cn": "谈职"}
 LABELS = {**PLATFORMS, "xiaohongshu.com": "小红书"}
 META = {"channel", "entry", "method", "author", "post", "resume", "fit", "conditions", "pay",
         "mode", "program", "team", "proof"}
@@ -130,6 +131,55 @@ def once(s, before, after):
     return s.replace(before, after, 1)
 
 
+def research_pair_list(values, message):
+    require(isinstance(values, list) and all(isinstance(pair, list) and len(pair) == 2
+            and all(isinstance(v, str) and 0 < len(v.strip()) <= 1800 for v in pair)
+            for pair in values), message)
+    return values
+
+
+def research_content(content):
+    links = [(label, public_link(url)) for label, url in
+             research_pair_list(content["links"], "页内调研来源链接格式无效")]
+    require(all(url for _, url in links), "页内调研来源须为公开网页")
+    return {"title": field(content, "title", True),
+            "sections": research_pair_list(content["sections"], "页内调研分段格式无效"),
+            "links": links}
+
+
+def inline_research(settings):
+    notes = settings.get("researchNotes", {})
+    require(isinstance(notes, dict), "页内调研资料索引无效")
+    clean = {}
+    for id, note in notes.items():
+        fields = {"title", "summary", "sections", "links"}
+        require(re.fullmatch(r"PSMWIN[1-9]\d*", id) and isinstance(note, dict)
+                and fields <= note.keys() <= fields | {"chapters"}, "页内调研资料格式无效")
+        checked = research_content(note)
+        clean[id] = {"title": checked["title"], "summary": field(note, "summary", True),
+                     "sections": checked["sections"], "links": checked["links"]}
+        if "chapters" in note:
+            chapters = note["chapters"]
+            require(isinstance(chapters, list) and chapters and all(
+                isinstance(chapter, dict) and set(chapter) == {"title", "sections", "links"}
+                for chapter in chapters), "页内调研章节格式无效")
+            clean[id]["chapters"] = [research_content(chapter) for chapter in chapters]
+    result = {"researchNotes": clean} if clean else {}
+    comparison = settings.get("researchComparison")
+    if comparison is not None:
+        require(isinstance(comparison, dict) and set(comparison) == {"title", "summary", "rows", "sections"},
+                "课题对比格式无效")
+        rows = comparison["rows"]
+        require(isinstance(rows, list) and rows and all(isinstance(row, list) and len(row) == 5
+                and all(isinstance(v, str) and 0 < len(v.strip()) <= 500 for v in row)
+                and row[0] in clean for row in rows) and len({row[0] for row in rows}) == len(rows),
+                "课题对比须关联有效且不重复的页内岗位资料")
+        result["researchComparison"] = {"title": field(comparison, "title", True),
+            "summary": field(comparison, "summary", True), "rows": rows,
+            "sections": research_pair_list(comparison["sections"], "课题对比分段格式无效")}
+    return result
+
+
 def install(s):
     """Adapter for the original 24-job page. Keep its private data and localStorage key."""
     require('id="payload"' in s and 'const sentLog=' in s and 'const previews=' in s
@@ -179,17 +229,64 @@ def review_settings(path):
     require(isinstance(resources, dict), "本机资料索引无效")
     for key, item in resources.items():
         require(re.fullmatch(r"PSMWIN[1-9]\d*", key) and isinstance(item, dict)
-                and set(item) == {"href", "label"}
-                and all(isinstance(v, str) and v.strip() for v in item.values()),
+                and {"href", "label"} <= item.keys() <= {"href", "label", "resume"}
+                and all(isinstance(item[k], str) and item[k].strip() for k in ("href", "label")),
                 "本机资料编号或标签无效")
         raw = unquote(item["href"])
         require(raw == raw.strip() and not raw.startswith("/")
                 and not re.search(r"""[:\\?#<>"'\x00-\x1f]""", raw)
                 and raw.lower().endswith(".html"), "仅支持本机相对 HTML 路径")
-    return page, dict(profile, resources=resources)
+        if "resume" in item:
+            resume = item["resume"]
+            require(isinstance(resume, dict) and set(resume) == {"topic", "filename"}
+                    and all(isinstance(v, str) and v == v.strip() and v for v in resume.values()),
+                    "课题简历需填写课题名称及 PDF 文件名")
+            require(re.fullmatch(r'[^/\\:*?"<>|%#\x00-\x1f]+\.pdf', resume["filename"], re.I),
+                    "课题简历只允许简历库成品的 PDF 文件名")
+    profile = dict(profile, resources=resources, **inline_research(settings))
+    batch = settings.get("reviewBatch")
+    if batch is not None:
+        required = {"date", "ids", "drafts", "groups"}
+        require(isinstance(batch, dict) and required <= batch.keys() <= required | {"followups"}
+                and isinstance(batch["date"], str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", batch["date"]),
+                "人工审核批次格式无效")
+        ids = batch["ids"]
+        require(isinstance(ids, list) and ids and
+                all(isinstance(id, str) and re.fullmatch(r"PSMWIN[1-9]\d*", id) for id in ids)
+                and len(ids) == len(set(ids)), "人工审核批次编号无效")
+        drafts = batch["drafts"]
+        require(isinstance(drafts, dict) and drafts.keys() <= set(ids)
+                and all(isinstance(label, str) and label.strip() for label in drafts.values()),
+                "邮件草稿索引无效")
+        require(isinstance(batch["groups"], list), "复核分组格式无效")
+        for group in batch["groups"]:
+            require(isinstance(group, dict) and set(group) == {"label", "summary", "ids"}
+                    and all(isinstance(group[k], str) and group[k].strip() for k in ("label", "summary"))
+                    and isinstance(group["ids"], list) and group["ids"]
+                    and all(isinstance(id, str) and re.fullmatch(r"PSMWIN[1-9]\d*", id) for id in group["ids"])
+                    and len(group["ids"]) == len(set(group["ids"])), "复核分组内容无效")
+        followups = batch.get("followups", {})
+        require(isinstance(followups, dict) and followups.keys() <= set(ids), "待复核岗位编号无效")
+        for id, item in followups.items():
+            require(isinstance(item, dict) and set(item) == {"opinion", "updated", "confirm", "target"}
+                    and all(isinstance(v, str) and 0 < len(v.strip()) <= 260 for v in item.values())
+                    and item["target"] in ("draft", "entry")
+                    and (item["target"] != "draft" or id in drafts), "待复核说明或定位无效")
+        profile["reviewBatch"] = batch
+    return page, profile
 
 
-def render(original, db, scan=None, *, profile=None):
+def sync_script_url(page):
+    target = ROOT / "runtime/review-sync-winter.js"
+    if page is not None:
+        try:
+            return quote(Path(os.path.relpath(target, page.resolve().parent)).as_posix())
+        except ValueError:  # Different Windows drives.
+            pass
+    return target.as_uri()
+
+
+def render(original, db, scan=None, *, profile=None, page=None):
     s = original.decode("utf-8")
     if START not in s:
         s = install(s)
@@ -197,31 +294,107 @@ def render(original, db, scan=None, *, profile=None):
             "审核页更新标记缺失或重复")
     head, rest = s.split(START)
     middle, tail = rest.split(END)
+    script_tag = '<script>'
+    if 'Content-Security-Policy' in head and "script-src 'unsafe-inline';" in head:
+        policy_nonce = re.search(r"script-src-elem 'nonce-([A-Za-z0-9_-]+)';", head)
+        if policy_nonce:
+            nonce = policy_nonce[1]
+        else:
+            nonce = secrets.token_urlsafe(18)
+            head = once(head, "script-src 'unsafe-inline';", "script-src 'unsafe-inline'; "
+                        f"script-src-elem 'nonce-{nonce}';")
+            tail = once(tail, '<script>', f'<script nonce="{nonce}">')
+        script_tag = f'<script nonce="{nonce}">'
     if 'id="summary"' in head and 'mountReviewTransfer();' not in tail:
         # Upgrade the old self-contained form once, preserving the same path,
         # packet data, browser storage key and full export function.
         tail = once(tail, 'winterInit();filter()', 'winterInit();filter();mountReviewTransfer();')
         tail = tail.replace("if(st&&initial&&!st.txt&&initial[1])st.txt=initial[1];", "")
         tail = tail.replace("if(st&&initial&&!st.txt&&initial[1])st.txt=initial[1]", "")
-        head = head.replace('>复制审核清单</button>', '>复制增量</button>')
-        head = head.replace('>导出审核意见</button>', '>导出增量</button>')
+    if 'id="summary"' in head:
+        head = re.sub(r'<div class="action"><button id="summary">[^<]*</button>'
+                      r'<button[^>]* id="export">[^<]*</button></div>',
+                      '<div class="action" id="reviewTools"></div>', head, count=1)
+        require('id="reviewTools"' in head, "未找到寒假审核工具栏")
+        tail = re.sub(r"^\$\('export'\)\.onclick=.*?;\s*$", "", tail, flags=re.M)
+        tail = tail.replace("$('summary').onclick=()=>copy(summary());", "")
     if "k==='original'||" in tail and "winterLegacyMode(r,k)" not in tail:
         tail = once(tail, "k==='original'||", "k==='original'||winterLegacyMode(r,k)||")
+    if "const states=['待审核','拟投','需修改','暂缓'];" in tail:
+        tail = once(tail, "const states=['待审核','拟投','需修改','暂缓'];",
+                    "const states=['待审核','拟投','需修改','暂缓','不考虑'];")
+    if '<option>暂缓</option><option>已发送</option>' in head:
+        head = once(head, '<option>暂缓</option><option>已发送</option>',
+                    '<option>暂缓</option><option>不考虑</option><option>已发送</option>')
+    if 'function view(){' in tail and 'const onReviewReceipt=' not in tail:
+        tail = once(tail, 'function filter(){\n const k=', 'function filter(){\n refreshWinterReviewBatch();\n const k=')
+        tail = once(tail, "if(m)html+='<div class=\"row\"><a class=\"button\" href=\"'+file('邮件草稿',r.eml)",
+                    "if(m)html+='<div class=\"row\">'+winterSendLink(r,r)+'<a class=\"button\" href=\"'+file('邮件草稿',r.eml)")
+        tail = once(tail, "$('memo').oninput=()=>{note[r.idx]={state:get(r.idx).state,txt:$('memo').value};save()};",
+                    "$('memo').oninput=()=>{note[r.idx]={state:note[r.idx]?.state||reviewLog[r.idx]?.[0]||'待审核',txt:$('memo').value};save();refreshWinterReviewBatch()};")
+        if "function applicantPanel(r)" in tail:
+            tail = once(tail, "if(caution)h+='<p class=\"holdmsg\">'+esc(caution)+'</p>';",
+                        "if(sentLog[r.idx])h+=winterSentBanner(r);else if(caution)h+='<p class=\"holdmsg\">'+esc(caution)+'</p>';")
+            tail = once(tail, "if(mu)h+='<a class=\"button\" href=\"'+file('邮件草稿',p.eml)",
+                        "if(mu)h+=winterSendLink(r,p)+'<a class=\"button\" href=\"'+file('邮件草稿',p.eml)")
+        tail = once(tail, 'winterInit();filter();mountReviewTransfer();',
+                    'winterInit();filter();const onReviewReceipt=mountReviewTransfer();'
+                    'watchWinterMailReceipts(()=>{filter();onReviewReceipt()});')
+    if 'function view(){' in tail and 'winterReviewMarkButton(r)' not in tail:
+        tail = once(tail, "k==='original'||winterLegacyMode(r,k)||",
+                    "k==='original'||winterLegacyMode(r,k)||winterReviewScopes.get(k)?.has(r.idx)||")
+        tail = once(tail, "+esc(state.txt)+'</textarea><div class=\"bar\"><button id=\"prev\">",
+                    "+esc(state.txt)+'</textarea><div class=\"bar\">'+winterReviewMarkButton(r)+'<button id=\"prev\">")
+        tail = once(tail, "if(r.winter) bindPacket(r);",
+                    "if(r.winter) bindPacket(r);\n const reviewMark=$('winter-review-mark');"
+                    "if(reviewMark)reviewMark.onclick=()=>{toggleWinterReviewMark(r);view()};")
+    if 'function view(){' in tail and 'const memoPosition=' not in tail:
+        tail = once(tail, 'function filter(){\n refreshWinterReviewBatch();',
+                    'function filter(keepSelected=false){\n refreshWinterReviewBatch();')
+        tail = once(tail, 'if(!visible.some(r=>r.idx===selected)) selected=visible[0]?.idx;',
+                    'if(keepSelected!==true&&!visible.some(r=>r.idx===selected)) selected=visible[0]?.idx;')
+        tail = once(tail, " const r=reviews.find(r=>r.idx===selected),a=$('detail');",
+                    " const r=reviews.find(r=>r.idx===selected),a=$('detail');\n"
+                    " const focus=document.activeElement;\n"
+                    " const memoPosition=r&&a.dataset.reviewId===String(r.idx)?reviewEditorViewport($('memo')):null;\n"
+                    " a.dataset.reviewId=r?String(r.idx):'';")
+        tail = once(tail, " a.querySelectorAll('[data-state]').forEach(b=>b.onclick=()=>{note[r.idx]={state:b.dataset.state,txt:$('memo').value};save();filter()});",
+                    " const choices=[...a.querySelectorAll('[data-state]')];\n"
+                    " for(const b of [...choices,reviewMark].filter(Boolean))b.onpointerdown=e=>{if(e.button===0&&document.activeElement===$('memo'))e.preventDefault()};\n"
+                    " choices.forEach(b=>b.onclick=()=>{note[r.idx]={state:b.dataset.state,txt:$('memo').value};save();filter(true)});\n"
+                    " if(memoPosition){\n"
+                    "  const control=focus?.id==='winter-review-mark'?reviewMark:choices.find(b=>b.dataset.state===focus?.dataset?.state);\n"
+                    "  control?.focus({preventScroll:true});\n"
+                    "  restoreReviewEditorViewport($('memo'),memoPosition);\n"
+                    " }")
+        tail = once(tail, "function move(dir){let i=visible.findIndex(z=>z.idx===selected);selected=visible[(i+dir+visible.length)%visible.length].idx;",
+                    "function move(dir){if(!visible.length)return;const i=visible.findIndex(z=>z.idx===selected);"
+                    "selected=visible[i<0?(dir>0?0:visible.length-1):(i+dir+visible.length)%visible.length].idx;")
+        tail = once(tail, 'watchWinterMailReceipts(()=>{filter();onReviewReceipt()});',
+                    'watchWinterMailReceipts(()=>{filter(true);onReviewReceipt()});')
+    if 'function view(){' in tail and 'bindWinterResearchNote(a,' not in tail:
+        tail = once(tail, " a.dataset.reviewId=r?String(r.idx):'';",
+                    " const researchWasOpen=r&&a.dataset.reviewId===String(r.idx)&&$('winter-inline-research')?.open;\n"
+                    " a.dataset.reviewId=r?String(r.idx):'';")
+        tail = once(tail, " if(r.winter) bindPacket(r);",
+                    " if(r.winter) bindPacket(r);\n bindWinterResearchNote(a,researchWasOpen);")
     old = json.loads(middle.split("</script>", 1)[0])
     prior = {row["fp"]: row["extra"] for row in old}
     rows = collect(db, prior, scan)
     keys = {row["idx"]: row["key"] for row in rows}
     require(len(rows) == len(keys) and all(keys.get(row["idx"]) == row["key"] for row in old),
             "台账与已收录的岗位不一致，未覆盖原审核页")
+    head = head.replace("connect-src 'none'", "connect-src http://127.0.0.1:38471")
+    sync_script = script_tag[:-1] + f' src="{sync_script_url(page)}"></script>\n'
     code = "\n".join(Path(__file__).with_name(name).read_text(encoding="utf-8")
-                     for name in ("winter.js", "handoff.js"))
+                     for name in ("winter.js", "review-panel.js", "handoff.js"))
     # Keep all external text out of executable script, including closing tags.
     data = json.dumps(rows, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c")
     if profile is None:
         _, profile = review_settings(ROOT / "config/winter.example.json")
     words = json.dumps(profile, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c")
     updated = (head + START + data + '</script>\n<script type="application/json" id="winter-profile">'
-               + words + "</script>\n<script>\n" + code + "</script>\n" + END + tail)
+               + words + "</script>\n" + sync_script + script_tag + "\n" + code + "</script>\n" + END + tail)
     counts = Counter(row["label"] for row in rows)
     changes = {row["idx"]:row for row in old}
     result = dict(total=len(rows), channels=dict(counts),
@@ -235,7 +408,7 @@ def sync(page, db_path, scan=None, check=False, *, profile=None):
     original = page.read_bytes()
     with closing(sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         db.row_factory = sqlite3.Row
-        new, result = render(original, db, scan, profile=profile)
+        new, result = render(original, db, scan, profile=profile, page=page)
     result["changed"] = original != new
     if result["changed"] and not check:
         with NamedTemporaryFile(dir=page.parent, prefix=".winter-", delete=False) as tmp:

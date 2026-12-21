@@ -1,0 +1,497 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>PSM 工程研习</title>
+<style>
+:root{--ink:#152f35;--dim:#50676b;--teal:#006858;--pale:#e6f4ee;--line:#d5e1dc;--rust:#92411b;--mono:Consolas,monospace}
+*{box-sizing:border-box}body{margin:0;background:#f4f6f3;color:var(--ink);font:15px/1.78 "Microsoft YaHei UI","PingFang SC",sans-serif}button,input,select,textarea{font:inherit;color:inherit}button,select,.upload{background:white;border:1px solid #c7d6d2;border-radius:7px;cursor:pointer;font-size:14px;padding:6px 13px}button:hover,.upload:hover,select:hover{border-color:var(--teal);color:var(--teal)}button:disabled{opacity:.5;cursor:default}a{color:var(--teal);text-decoration-thickness:1px;text-underline-offset:3px}button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible,textarea:focus-visible{outline:3px solid #dd922c;outline-offset:2px}b,strong{font-weight:650}p{margin:8px 0}h1,h2,h3{line-height:1.4;margin:0}h1{font-size:clamp(23px,2.1vw,31px);letter-spacing:.02em}h2{font-size:19px}h3{font-size:16px}code,.mono{font: .94em var(--mono)}code{background:#ecf2ef;padding:2px 4px;border-radius:4px;color:#195148}pre{padding:16px;background:#183739;color:#e5fff6;border-radius:8px;overflow:auto}pre code{color:inherit;background:transparent;padding:0}small,.muted{color:var(--dim);font-size:13px}.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.apart{justify-content:space-between}.wrap{max-width:1340px;margin:0 auto;padding:0 26px}header{background:#123a39;color:#f8fffc}header .wrap{min-height:74px;gap:16px}.brand{display:flex;align-items:center;font-size:19px;font-weight:700;letter-spacing:.055em;gap:12px}.brand svg{width:37px;height:37px}header .mono{font-size:12px;color:#c4ddd7;letter-spacing:.06em}nav{display:flex;gap:8px}nav button,header button{background:transparent;color:#e4f4ef;border:1px solid transparent;padding:7px 14px;font-weight:600}nav button:hover,header button:hover{color:white;border-color:#79baaa}nav button[aria-pressed=true]{color:#103f39;background:#d6f1df}header #records{border-color:#88aaa5}#frame{display:grid;grid-template-columns:298px minmax(0,1fr);align-items:start;gap:24px;margin:23px 0 45px}
+aside{position:sticky;top:12px;max-height:calc(100vh - 24px);overflow:auto;padding:0 1px 8px;scrollbar-width:thin}aside .progress{display:flex;align-items:center;justify-content:space-between;font-size:13px;margin:3px 0 7px}progress{width:100%;height:6px;display:block;accent-color:var(--teal);margin:0 0 18px}progress::-webkit-progress-bar{background:#d6e2dd;border-radius:8px}progress::-webkit-progress-value{background:var(--teal);border-radius:8px}input[type=search],textarea{border:1px solid #bdd0ca;border-radius:7px;background:white;width:100%;padding:8px 12px}input[type=search]{font-size:14px;margin-bottom:10px}.filters{display:grid;grid-template-columns:1fr auto;gap:8px}.filters select{width:100%;min-width:0}aside h3{font-size:13px;letter-spacing:.07em;padding:17px 4px 8px;color:var(--dim)}#items{margin-top:4px}.item{display:flex;width:100%;gap:10px;align-items:baseline;padding:12px 10px;border:0;border-radius:0;text-align:left;background:transparent;border-bottom:1px solid var(--line);border-left:3px solid transparent}.item .mono{color:#537675;font-size:13px}.item strong{display:block;font-size:14px}.item small{display:block;margin-top:2px;line-height:1.5;font-size:12px}.item:hover{background:#edf3ef}.item[aria-current]{background:#def0e7;color:var(--teal);border-left-color:var(--teal);border-radius:3px 7px 7px 3px}.item[aria-current] strong{font-weight:700}.item .flag{color:var(--rust)}
+#paper{min-width:0;background:white;border:1px solid var(--line);border-radius:13px;padding:clamp(18px,2.4vw,34px);box-shadow:0 3px 16px #16403b06}#paper>h1{margin:12px 0 14px}#paper .head{font-size:13px;color:var(--dim)}.id{font:600 14px var(--mono);color:var(--teal);letter-spacing:.08em}.tag{border-radius:5px;background:#ebf4f0;color:#235b4e;padding:2px 9px;font-size:12px}.scene{background:#f0f5f3;border-left:3px solid #508879;padding:11px 17px;border-radius:2px 8px 8px 2px}.scene p{margin:0}.question{margin:19px 0 11px;font-weight:600;font-size:16px}.choices{display:grid;gap:7px}.choices button{display:flex;align-items:center;gap:13px;text-align:left;padding:8px 13px;line-height:1.6}.choices b{display:inline-block;line-height:26px;text-align:center;width:26px;flex:none;font:600 15px/26px var(--mono);background:#edf2f1;border-radius:6px;color:#326458}.choices button[aria-pressed=true]{border-color:var(--teal);box-shadow:inset 0 0 0 1px var(--teal);background:var(--pale)}.choices button[aria-pressed=true] b{background:var(--teal);color:white}.primary,button.primary:hover{background:var(--teal);border-color:var(--teal);color:#fff}.flat{background:transparent;border-color:transparent;color:var(--teal);padding-inline:4px}#work{margin:18px 0}textarea{resize:vertical;line-height:1.65;margin:8px 0;min-height:84px;font-size:14px;display:block}#answer{font-size:15px;margin:13px 0 4px}#answer .feedback,.tip{padding:12px 15px;background:var(--pale);color:#14574b;border-radius:7px}.warn,#answer .warn{background:#fff4e0;color:var(--rust);border-radius:7px;padding:11px 14px}.copy{margin:15px 0}#article section,#rubric{border-top:1px solid var(--line);padding-top:19px;margin-top:22px}#article section h2{color:#174f4a;margin:0 0 11px}#article section p,#article section li{overflow-wrap:anywhere}ul,ol{padding-left:23px}li{margin:6px 0}.wide{overflow:auto;margin:15px 0}table{border-collapse:collapse;font-size:14px;width:100%;min-width:485px;line-height:1.65}td,th{border-bottom:1px solid var(--line);padding:10px 12px;text-align:left;vertical-align:top}th{background:#eff4f3;color:#284b4b}td:first-child{min-width:105px;font-weight:600}#rubric label,.tick{display:flex;align-items:baseline;gap:9px;margin:7px 0;cursor:pointer}input[type=checkbox]{accent-color:var(--teal);transform:scale(1.15)}.foot{margin-top:22px;border-top:1px solid var(--line);padding-top:15px}#save{font-size:12px;color:var(--dim)}.lab{padding:17px;margin:18px 0;background:#f8faf9;border:1px solid #c7d9d4;border-radius:9px}.lab h3{color:#075e50}.lab .wide{margin:9px 0}.lab th,.lab td{padding:6px 9px;font-size:13px;white-space:nowrap}.lab td:first-child{min-width:0;font-family:var(--mono)}.lab button[aria-pressed=true]{background:#d9ebe4;border-color:var(--teal)}.lab tr.now{background:#dbefe5;font-weight:600}.lab tr.edge{color:var(--rust)}input[type=range]{width:100%;accent-color:var(--teal)}.metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin:10px 0}.metrics div{padding:7px;background:white;border-radius:4px;border:1px solid #e4ebe8;text-align:center}.metrics b{display:block;font:600 21px/1.35 var(--mono);color:var(--teal)}.picks{display:grid;grid-template-columns:1fr 1fr;gap:2px;margin:9px 0}.picks label{line-height:1.55}.picks input{margin:0 7px 0 1px}.smallGap{margin-top:13px}footer{color:var(--dim);font-size:12px;margin:15px 0}dialog{max-width:min(760px,95vw);width:100%;border:1px solid var(--line);border-radius:12px;padding:23px;color:var(--ink)}dialog::backdrop{background:#0c252980}#history{max-height:50vh;overflow:auto}#history article{border-top:1px solid var(--line);padding:9px 0}#history p{white-space:pre-wrap;overflow-wrap:anywhere}[hidden]{display:none!important}.mobile{display:none}#notice{color:var(--rust)}#quizStatus{font-size:13px}
+@media(max-width:1000px){.wrap{padding:0 15px}#frame{grid-template-columns:250px minmax(0,1fr);gap:14px}header .mono{display:none}header .wrap{padding-block:13px}.brand{font-size:17px}nav{gap:2px}nav button,header button{padding:6px 9px}}
+@media(max-width:760px){#frame{display:block;margin:10px 0 25px}.wrap{padding:0 10px}#paper{padding:16px}.brand{font-size:16px}.brand svg{width:31px;height:31px}header .wrap{gap:8px}nav{order:3;width:100%}nav button{flex:1;padding:6px 2px}.picks{grid-template-columns:1fr}.mobile{display:flex;width:100%;margin:9px 0;justify-content:space-between}aside{position:static;max-height:none;margin:12px 0}aside:not(.open){display:none}#items{max-height:53vh;overflow:auto}#paper .head{gap:6px}.head select{padding:4px 6px}table{min-width:430px}.metrics{grid-template-columns:1fr 1fr}.lab{padding:12px}.question{font-size:15px}.row{gap:7px}h2{font-size:18px}footer{padding:0 6px}}
+@media print{header,aside,button,select,.mobile,footer,#work{display:none!important}#frame{display:block}#paper{border:none}.wide{overflow:visible}table{min-width:0}}
+#title:focus{outline:none}
+.challenge{background:#fff8e9;color:#62461b;padding:12px 16px;border-radius:8px;margin:14px 0}
+.challenge summary,.lab summary{font-weight:600;cursor:pointer}
+.lab select{max-width:100%;white-space:normal}
+.lab .option{display:grid;gap:4px;min-width:0}
+.lab .option select{width:100%}
+.lab .picks{gap:9px 14px}
+.lab .pickset{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+.lab .tier{padding:9px 0;border-bottom:1px solid var(--line)}
+.lab .tier strong{display:inline-block;color:var(--teal);min-width:90px}
+.lab .tier:last-child{border:none}
+#training{background:#eff5e9;color:#173e38}
+#training:hover{background:white;color:#155346}
+@media(max-width:1090px){header .mono{display:none}}
+@media(max-width:460px){header .wrap{gap:5px}.brand{font-size:14px;gap:6px}.brand svg{width:23px;height:23px}header button{font-size:13px;padding-inline:7px}.lab .pickset button{padding:6px 9px}}
+.product-flow{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:20px;margin:16px 0}
+.product-flow>div{position:relative;border-top:3px solid var(--teal);background:#fff;padding:10px;overflow-wrap:anywhere;font-size:14px}
+.product-flow>div+div::before{position:absolute;content:'→';left:-17px;top:38%;color:var(--teal)}
+.product-flow dt{font-size:13px;font-weight:700;color:var(--teal);margin-bottom:6px}
+.product-flow dd{margin:0}
+@media(max-width:900px){
+ .product-flow{grid-template-columns:1fr;gap:15px}
+ .product-flow>div{border-top:none;border-left:3px solid var(--teal);display:grid;grid-template-columns:6em 1fr}
+ .product-flow>div+div::before{content:'↓';top:-20px;left:12px}
+ .product-flow dt{margin-bottom:0}
+}
+@media print{.product-comparison{display:none}}
+figure{margin:15px 0;overflow:auto}
+figure img{display:block;width:100%;height:auto;min-width:685px}
+figcaption{font-size:13px;color:var(--dim);margin:7px 0}
+.source{margin:8px 0}summary{cursor:pointer}.source summary{color:var(--teal);overflow-wrap:anywhere}
+#simForm{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;font-size:13px}
+#simForm select{display:block;margin:4px 0;width:100%}
+.simline{display:grid;grid-template-columns:40px minmax(0,1fr) 82px;align-items:center;gap:9px;font-size:13px;margin:5px 0}
+.simline>*:last-child{text-align:right}.simbar{display:flex;position:relative;background:#e7efeb;height:21px;overflow:hidden;border-radius:3px}
+.simbar i{position:absolute;height:100%;top:0;border-left:2px dashed #9e3100}
+.legend{font-size:12px;margin-top:14px}.legend span:before{display:inline-block;content:'';width:10px;height:10px;margin-right:4px}
+.simbar span:nth-child(1),.legend span:nth-child(1):before{background:repeating-linear-gradient(-45deg,#c7cdd1 0 3px,#d8dee1 3px 6px)}
+.simbar span:nth-child(2),.legend span:nth-child(2):before{background:#0e766a}
+.simbar span:nth-child(3),.legend span:nth-child(3):before{background:#596fa6}
+.late{color:#a44221}.legend span:last-child:before{border-left:2px dashed #9e3100;width:3px}
+.kvrow{display:grid;grid-template-columns:160px minmax(0,1fr) 80px;align-items:center;gap:8px;line-height:1.4;margin:8px 0}
+.kvrow code{text-align:right}.kvbars{background:white}.kvbars div{height:11px;background:#aec8c5}.kvbars div+div{background:var(--teal)}
+#snap .metrics b{font-size:16px;overflow-wrap:anywhere}
+@media(max-width:760px){#simForm{grid-template-columns:1fr 1fr}.kvrow{grid-template-columns:110px minmax(0,1fr) 65px}.simline{grid-template-columns:24px minmax(0,1fr) 68px;gap:5px}figcaption:after{content:'　可横滑查看全图'}nav button{white-space:nowrap;font-size:13px}#simView .metrics b{font-size:17px}}
+@media print{figure img{min-width:0}}
+</style>
+</head><body>
+<header><div class="wrap row apart">
+<div class="brand"><svg viewBox="0 0 42 42" fill="none" aria-hidden="true"><rect x="1" y="1" width="40" height="40" rx="11" stroke="#92d1bb"/><path d="M6 23h7l4-11 7 20 4-12h8" stroke="#c9f3da" stroke-width="2.6" stroke-linejoin="round"/></svg>PSM 工程研习</div>
+<nav aria-label="主题分区"><button data-g="N">源码笔记</button><button data-g="E">工程训练</button><button data-g="P">产品设计</button><button data-g="R">方法与资料</button></nav>
+<div class="row"><span class="mono" id="version"></span><button id="training">场景盲练</button><button id="records">我的记录</button></div>
+</div></header>
+<div class="wrap"><button class="mobile" id="menu" aria-controls="side" aria-expanded="false">目录与搜索 <span id="compact"></span></button>
+<div id="frame"><aside id="side">
+<div class="progress"><b>口述训练进度</b><span id="count"></span></div><progress id="meter" aria-label="能复述的训练题数"></progress>
+<input type="search" aria-label="搜索全部题目、正文和笔记" placeholder="搜全部主题、原理或笔记" id="query">
+<div class="filters"><select id="filter" aria-label="筛选学习状态"><option>全部状态</option><option>未开始</option><option>思考中</option><option>待复习</option><option>能复述</option><option>有笔记</option><option>内容有更新</option></select><button id="clear">重置筛选</button></div>
+<div id="items"></div><footer>训练进度由你自评。资料留在本机，切换浏览器前可从「我的记录」导出备份。</footer>
+</aside>
+<main id="paper"></main></div></div>
+<dialog id="book" aria-labelledby="mytitle"><div class="row apart"><h2 id="mytitle">我的记录</h2><button id="close">关闭</button></div>
+<p class="muted">笔记只存在当前浏览器。交给 Codex 复盘时可复制有修改的条目。复制不会自动修改文档或发送内容。备份用于换浏览器，导入只补本地没有的编号。</p>
+<div class="row"><button id="diff" class="primary">复制改动</button><button id="backup">导出备份</button><button id="load">导入备份</button><input type="file" accept=".json" id="file" hidden></div>
+<p id="notice" role="status"></p><textarea id="manual" readonly hidden aria-label="手动复制笔记"></textarea>
+<div id="history"></div></dialog>
+<script type="application/json" id="contents">%%LAB%%</script>
+<script>
+'use strict';
+const {cards,lab,probes}=JSON.parse(document.getElementById('contents').textContent);
+const $=id=>document.getElementById(id), all=Object.values(cards), groups={N:'源码笔记',E:'工程训练',P:'产品设计',R:'方法与资料'};
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const statuses=['未开始','思考中','待复习','能复述'], prefix='psm.study.1.',draft={},base={};
+function read(k){try{return JSON.parse(localStorage.getItem(prefix+k)||'null')}catch{return null}}
+function put(k,v){try{localStorage.setItem(prefix+k,JSON.stringify(v));return true}catch{return false}}
+const rec=k=>draft[k]||{},changed=c=>!!rec(c.id).v&&rec(c.id).v!==c.revision,state=c=>changed(c)?'待复习':rec(c.id).s||statuses[0];
+const valid=r=>r&&typeof r==='object'&&typeof r.note==='string'&&statuses.includes(r.s)&&typeof r.v==='string'&&Array.isArray(r.done)&&r.done.every(v=>typeof v==='string')&&(r.pick===null||[0,1,2].includes(r.pick))&&typeof r.choice==='string'&&typeof r.time==='string';
+for(const c of all){const r=read(c.id);if(valid(r))draft[c.id]=r;base[c.id]=read('copy.'+c.id)}
+const fromHash=()=>Object.hasOwn(cards,location.hash.slice(1))?location.hash.slice(1):null;
+let id=fromHash()||'E01',group=id[0],shown=false,list=[],picked=null;
+const hay={};for(const c of all){let div=document.createElement('div');div.innerHTML=c.scene+c.sections.map(x=>x.join(' ')).join(' ');hay[c.id]=[c.id,c.title,c.topic,c.status,c.question,...c.options||[],...c.checks,div.textContent].join(' ').toLowerCase()}
+$('version').textContent='资料更新 '+all.map(c=>c.date).sort().at(-1);
+function textOf(c){return [hay[c.id],rec(c.id).note||''].join(' ').toLowerCase()}
+function index(){
+ const total=all.filter(c=>c.question),solved=total.filter(c=>state(c)==='能复述').length;
+ $('count').textContent=solved+' / '+total.length+' 能复述';$('meter').max=total.length;$('meter').value=solved;
+ const f=$('filter').value,terms=$('query').value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+ const cross=terms.length>0||f!=='全部状态';
+ list=all.filter(c=>(cross||c.id[0]===group)&&terms.every(q=>textOf(c).includes(q))&&
+ (f==='全部状态'||(f==='有笔记'?!!rec(c.id).note:f==='内容有更新'?changed(c):state(c)===f)));
+ $('items').innerHTML='<h3>'+(cross?'全部分区匹配':groups[group])+'　'+list.length+' 项</h3>'+list.map(c=>'<button class="item" data-jump="'+c.id+'" '+(id===c.id?'aria-current="page"':'')+'><span class="mono">'+c.id+'</span><span><strong>'+esc(c.title)+'</strong><small>'+esc(c.topic)+'</small>'+(changed(c)?'<small class="flag">内容更新，请复习</small>':state(c)!=='未开始'||rec(c.id).note?'<small>'+state(c)+(rec(c.id).note?'　有笔记':'')+'</small>':'')+'</span></button>').join('')+(!list.length?'<p>没有匹配项。可以缩短关键词或重置筛选。</p>':'');
+ if(cross&&list.length&&!list.some(c=>c.id===id))$('items').insertAdjacentHTML('afterbegin','<small>当前阅读项不在结果中，选择条目切换。</small>');
+ if($('next'))navState();
+ $('compact').textContent=id+'　'+list.length+' 项';
+ for(const b of document.querySelectorAll('nav button'))b.setAttribute('aria-pressed',b.dataset.g===group);
+}
+function resetFilter(){$('query').value='';$('filter').selectedIndex=0;index()}
+function navState(){let at=list.findIndex(c=>c.id===id);$('prev').disabled=at<1;$('next').disabled=!list.length||at===list.length-1}
+function go(k){
+ if(!cards[k])return;
+ id=k;group=k[0];shown=!cards[k].question&&k!=='R04';index();page();$('side').classList.remove('open');$('menu').setAttribute('aria-expanded','false');
+ if(location.hash!=='#'+id)location.hash=id;
+ window.scrollTo(0,0);$('title').focus({preventScroll:true});
+}
+window.onhashchange=()=>{let k=fromHash()||'E01';if(k!==id){resetFilter();go(k)}};
+$('training').onclick=()=>{resetFilter();go('R04')};
+$('query').oninput=$('filter').onchange=index;$('clear').onclick=resetFilter;
+$('menu').onclick=()=>$('menu').setAttribute('aria-expanded',$('side').classList.toggle('open'));
+document.addEventListener('click',e=>{let btn=e.target.closest('button');if(!btn)return;
+ if(btn.dataset.g){resetFilter();go(all.find(c=>c.id.startsWith(btn.dataset.g)).id)}
+ if(btn.dataset.jump){if($('book').open){$('book').close();resetFilter()}go(btn.dataset.jump)}
+});
+function save(){
+ const c=cards[id], note=$('notes').value, done=Array.from(document.querySelectorAll('#rubric input:checked'),n=>c.checks[Number(n.value)]);
+ let s=$('stage').value;
+ if(s==='未开始'&&(note||picked!==null||done.length))s='思考中';
+ $('stage').value=s;
+ const r={v:c.revision,note,done,pick:picked,choice:picked===null?'':c.options[picked],s,time:new Date().toISOString()};
+ draft[id]=r;
+ $('save').textContent=put(id,r)?'已保存到当前浏览器':'保存失败，请导出备份';
+ index();
+}
+function page(){
+ const c=cards[id], r=rec(id),old=changed(c);picked=old?null:r.pick??null;
+ $('paper').innerHTML='<div class="row apart head"><div class="row"><span class="id">'+id+'</span><span class="tag">'+esc(c.status)+'</span><span>'+c.date+'</span></div><select id="stage" aria-label="自评状态">'+statuses.map(s=>'<option '+(s===state(c)?'selected':'')+'>'+s+'</option>').join('')+'</select></div>'+
+ '<h1 id="title" tabindex="-1">'+esc(c.title)+'</h1>'+
+ (old?'<p class="warn">此主题有更新。笔记保留，旧选项为「'+esc(r.choice||'未选')+'」。重新选择或自评即可确认新版本。</p>':'')+
+ '<div class="scene">'+c.scene+'</div>'+
+ (c.question?'<div class="question">'+esc(c.question)+'</div><div class="choices" role="group" aria-label="选择你的预测">'+c.options.map((x,i)=>'<button data-answer="'+i+'" aria-pressed="'+(picked===i)+'"><b>'+'ABC'[i]+'</b>'+esc(x)+'</button>').join('')+'</div>':'')+
+ '<div id="interactive"></div>'+
+ '<div id="work"><div class="row apart"><label for="notes"><strong>'+(c.question?'你的推演':'你的判断与待核事项')+'</strong></label><span id="save">'+(r.time?'上次记录 '+esc(new Date(r.time).toLocaleString('zh-CN')):'仅保存到当前浏览器')+'</span></div>'+
+ '<textarea id="notes" rows="3" placeholder="'+(c.question?'先用自己的话写下依据。什么条件改变后，答案会不同？':'记下适用条件、反例或下一步要验证的假设。')+'"></textarea>'+
+ '<div class="row apart">'+(c.question?'<button id="reveal" class="primary" aria-controls="answer article"></button><span id="quizStatus" class="muted">选项和笔记自动保存，可先独立推演</span>':'')+'</div></div>'+
+ '<div id="answer" role="status"></div><div id="article">'+c.sections.map(([h,b])=>'<section><h2>'+esc(h)+'</h2>'+b+'</section>').join('')+'</div>'+
+ '<div id="rubric"><h2>'+(c.question?'90 秒口述自测':'下一步思考')+'</h2><p class="muted">勾选能独立讲清的部分，再自行判断是否需要复习。</p>'+
+ c.checks.map((v,i)=>'<label><input type="checkbox" value="'+i+'" '+((r.done||[]).includes(v)?'checked':'')+'>'+esc(v)+'</label>').join('')+
+ '<div class="row smallGap"><button id="review">标记待复习</button><button id="master" class="primary">我能复述</button><span class="muted" id="result"></span></div></div>'+
+ '<div class="foot row apart"><button id="prev">上一项</button><a href="工程研习与产品设计.md" target="_blank" rel="noopener">查看维护原稿</a><button id="next">下一项</button></div>';
+ if(['E07','E08'].includes(id)){
+  const hidden=document.createElement('details');
+  hidden.className='challenge';
+  hidden.innerHTML='<summary>先口述，再展开预测题</summary>';
+  const question=$('paper').querySelector('.question'), choices=$('paper').querySelector('.choices');
+  question.before(hidden);hidden.append(question,choices);
+ }
+ if(id==='R04'){
+  practice($('interactive'));
+  $('work').insertAdjacentHTML('beforeend','<button class="primary" id="reveal" aria-controls="article"></button>');
+  $('notes').placeholder='这几道题共用此笔记。先写题号、我准备追问什么、什么回答会改变选择。';
+ }
+ $('notes').value=r.note||'';$('notes').oninput=save;$('stage').onchange=save;
+ $('rubric').onchange=save;
+ function grade(s){$('stage').value=s;save();$('result').textContent=s+'　'+$('save').textContent}
+ $('master').onclick=()=>grade('能复述');$('review').onclick=()=>grade('待复习');
+ function show(){
+  $('article').hidden=$('rubric').hidden=!shown;
+  $('answer').innerHTML='';
+  if(c.question){
+   $('reveal').textContent=shown?'收起解析':picked===null?'查看解析与实验':'核对预测与实验';$('reveal').setAttribute('aria-expanded',shown);
+   if(shown){
+    const ok=picked===c.answer;
+    $('answer').innerHTML='<div class="'+(picked!==null&&!ok?'warn':'feedback')+'">'+(picked===null?'参考答案':ok?'预测一致':'你选择了 '+'ABC'[picked]+'，对照证据再看')+'　<strong>'+'ABC'[c.answer]+'</strong>　'+esc(c.options[c.answer])+'</div>';
+   }
+  }
+  if(c.id==='R04'){
+   $('reveal').textContent=shown?'收起方法':'查看方法与类比';
+   $('reveal').setAttribute('aria-expanded',shown);
+  }else if(shown)experiment(c);else $('interactive').innerHTML='';
+ }
+ for(const b of document.querySelectorAll('[data-answer]'))b.onclick=()=>{
+  picked=+b.dataset.answer;
+  document.querySelectorAll('[data-answer]').forEach(t=>t.setAttribute('aria-pressed',t===b));
+  save();show()
+ };
+ if($('reveal'))$('reveal').onclick=()=>{shown=!shown;show();if(shown)(c.question?$('answer'):$('article')).scrollIntoView({block:'start'})};
+ $('prev').onclick=()=>go(list[list.findIndex(c=>c.id===id)-1].id);
+ $('next').onclick=()=>go(list[list.findIndex(c=>c.id===id)+1].id);
+ navState();show()
+}
+function practice(el){
+ const tasks=[
+  ['01','学校把预约成功率从 70% 提到了 95%，学生却更常说到了自习室也没地方坐。负责人想继续扩容。你会先问什么？','把“提交预约”到“实际入座”分开。重复预约、未到场占座、少数人集中抢占和统计口径改变，会给出不同解释。比较相同时段、去重后的有效入座人数和空置率。','如果每次预约都有人签到，学生仍然找不到位置，你最先排查什么？'],
+  ['02','某公司用内部工具处理单据。新供应商给出更高的识别率和更低的报价，希望下周就开始接入。你会先问什么？','先确认样本是否具有代表性，再确认真实载荷与用途授权。传输成本、关联风险和无人复核的错误后果会改变结论。允许解析也不自动允许代付。','假定对方只能接收不含交易关系的空白表样，你还会让它承担哪一步？'],
+  ['03','两个团队维护的日报生成器有七成代码相同。主管建议合成一个服务。什么证据值得你先去找？','对照一次更正、一次失败和一次权限不足时的行为。重复实现可以提取库，是否共用运行状态要看交付承诺、部署、权限和错误隔离。','如果两组共用客户，且客户要求同一变更最多通知一次，哪一部分需要共享？'],
+  ['04','两个研究方案的公开得分相差 8 个百分点，第二个还更便宜。课题组准备将所有实验都换成第二个。你先核对什么？','分母、跳过难例、任务重叠、样本分布和评判方式都可能影响结论。先做同一留出集上的逐项对照，失败样本不能被静默过滤。','若第二种方法少回答了 15% 的请求，你怎么处理这部分数据？'],
+  ['05','现在手上有一份研发录用意向和一个博士招生机会。有人建议看毕业起薪选更高的一边。还有哪条信息能改变你的判断？','先问目标岗位是否确有学历门槛。比较同一时点的职业路径、工作内容、培养周期和真实去向，确认哪一项信息最可能改变排序。','如果目标团队硕士可以直接进入核心研发，读博还可能额外提供什么？']
+ ];
+ el.className='lab';
+ el.innerHTML='<h3>只问一个能改变决定的问题</h3><div class="pickset" id="cases"></div><p id="caseText" aria-live="polite"></p><p class="muted">先不看提示。在下方写出你的问题和两条分支，或者口述 90 秒。</p><details id="keyPoints"><summary>核对思路，换一个条件</summary><p id="points"></p><p class="tip" id="variation"></p></details>';
+ function select(i){
+  const [num,q,hint,follow]=tasks[i];
+  $('caseText').textContent=q;$('points').textContent=hint;$('variation').textContent=follow;$('keyPoints').open=false;
+  Array.from($('cases').children).forEach((b,j)=>b.setAttribute('aria-pressed',i===j));
+  if(shown)$('reveal').click();
+ }
+ tasks.forEach(([num],i)=>{let b=document.createElement('button');b.textContent='题 '+num;b.onclick=()=>select(i);$('cases').append(b)});
+ select(0)
+}
+function menuGroup(box,heading,fields,update){
+ box.innerHTML='<h3>'+heading+'</h3><div class="picks"></div><div id="verdict" aria-live="polite"></div>';
+ const panels=fields.map(([label,options])=>{
+  const name=document.createElement('label');name.className='option';name.textContent=label;
+  const select=document.createElement('select');for(let op of options)select.add(new Option(op));
+  name.append(select);box.querySelector('.picks').append(name);return select
+ });
+ function change(){
+  const rows=update(...panels.map(s=>s.selectedIndex));
+  $('verdict').innerHTML=rows.map(([label,v])=>'<div class="tier"><strong>'+esc(label)+'</strong>'+esc(v)+'</div>').join('')
+ }
+ box.onchange=change;change()
+}
+function allowedRoutes(box){
+ menuGroup(box,'只改一项，看路线会不会改变',[
+  ['子任务',['查订单与合同','求解车辆排线','生成通用解释','修改计划或通知客户']],
+  ['对外处理权限',['未批准或已撤销','仅批准无敏感信息的通用问题']],
+  ['最小输入',['必须带内部事实','可抽出独立的通用问题','移除姓名但仍能关联身份']],
+  ['本地处理情况',['已满足目标','未达标，外部有已测增益','两边效果未知']]
+ ],(job,policy,data,quality)=>{
+  const gate=!policy?'拒绝外发，先在内网处理。':data!==1?'越过边界的载荷仍有风险，不能外发。':'只有独立且已核准的通用问题有资格出域。';
+  const owner=['内网授权查询，合同按版本核对。','内网约束求解器和独立检查器。','本地组织事实和渲染文本。','受控业务服务，分别审批、复查、核对回执。'][job];
+  let result=job!==2?'该任务涉及真实业务事实或动作。先保留内网执行，解释可拆成另一项。':
+   !policy||data!==1?'保留本地或交给人。难度变化不扩大授权。':
+   quality===0?'本地已够用。通用模板也能完成时，先省去外部调用。':
+   quality===1?'可考虑调用获批服务生成通用模板。先核开销、时限和完整出站载荷，返回后由本地验证。':
+   '先用合成问法对照测试，尚无证据支持切换。';
+  if(job!==2&&quality===1)result+=' 现有结果仍不达标时，转人工或缩小目标。';
+  return [['可用范围',gate],['执行责任',owner],['本例建议',result]]
+ });
+ box.insertAdjacentHTML('beforeend','<small>这是按假设运行的教学规则。每次只改一个选择，先预测哪行会变。没有连接外部服务。</small>')
+}
+function diagnose(box){
+ box.innerHTML='<h3>固定 100 个请求，改变超时比例</h3><div class="row apart smallGap"><label for="timeouts">超时请求数</label><output id="nTimeout"></output></div><input type="range" id="timeouts" min="0" max="100" step="10" value="50"><div class="metrics" id="rates" aria-live="polite"></div><p class="tip" id="lesson"></p><small>合成演示。除超时外均按时返回，有返回时其中 90% 正确。真实故障中的超时样本可能更难。</small>';
+ function update(){const n=+$('timeouts').value,onTime=100-n,good=onTime*9/10;
+  $('nTimeout').textContent=n+' / 100';
+  $('rates').innerHTML=[['按时返回',onTime],['按时答对',good],['返回中正确率',onTime?'90%':'无样本'],['全部按时答对率',good+'%']].map(([k,v])=>'<div><b>'+v+'</b>'+k+'</div>').join('');
+  $('lesson').textContent=!onTime?'所有请求超时，无法从已返回结果估计准确率。':n===0?'两项比例相同。下一步看错题集中在哪些步骤。':'只统计返回结果，遗漏了 '+n+' 次失败。先定位超时环节，再用同一批请求低并发回放。'
+ }
+ $('timeouts').oninput=update;update()
+}
+function packaging(box){
+ menuGroup(box,'重复的到底是哪一层？',[
+  ['共用程度',['只有输出格式相同','有重复计算或校验','常需相同判断','固定顺序的不同步骤']],
+  ['触发和权限',['触发、授权和验收相同','权限或执行时机有别']],
+  ['使用环境',['单一客户端','多人需要一起安装','多个客户端共享状态与权限']],
+  ['最烦的问题',['叫错能力','规则改了另一份没改','重复操作或中断','没有明显损失']]
+ ],(same,scope,host,cost)=>{
+  const asset=['提取模板或字段规范，保留原来的用例。','提取函数或 CLI，增加一组回归样例。','一份权威判断规则，低频分支按需阅读。','用编号、版本、输入与验收条件交接。'][same];
+  const boundary=scope?'独立步骤各自核权，不能因为上一步成功就放行下一步。':same===2?'若是同一用户目标，可合并入口，先试最短说明。':'同格式或相邻步骤不足以决定合并。';
+  const install=['本地说明、脚本和索引先行。','需要共同分发时评估插件。','先明确共享状态的权威来源与权限，再比较 MCP 或服务 API。'][host];
+  const proof=['用相邻但不应触发的任务测试选择。','验证改一处后所有入口读取同一规则。','模拟中断后重放，统计外部操作实际次数。','先观察下一次真实失败，暂不为潜在需求增加中间层。'][cost];
+  return [['最小复用',asset],['责任边界',boundary],['分发与服务',install],['验证',proof]]
+ })
+}
+function productComparison(){
+ const section=Array.from($('article').children).find(s=>s.querySelector('h2')?.textContent==='产品结构与交付对象');
+ const table=section?.querySelector('table');
+ if(!table)return;
+ const headings=Array.from(table.tHead.rows[0].cells,cell=>cell.textContent);
+ const cases=Array.from(table.tBodies[0].rows,row=>Array.from(row.cells,cell=>cell.textContent));
+ if(!cases.length||headings.length!==6||cases.some(row=>row.length!==6))return;
+ const box=document.createElement('div');
+ box.className='lab product-comparison';
+ box.innerHTML='<div class="pickset" role="group" aria-label="选择交付场景"></div><div aria-live="polite"><dl class="product-flow"></dl><p class="tip"></p></div><div class="row"><button data-jump="E01">复现公告冲突</button><button data-jump="P04">核对交付要求</button></div>';
+ const choices=box.querySelector('.pickset');
+ function selectCase(index){
+  const selected=cases[index];
+  Array.from(choices.children).forEach((btn,i)=>btn.setAttribute('aria-pressed',String(i===index)));
+  const flow=box.querySelector('dl');
+  flow.replaceChildren();
+  for(let i=1;i<=4;i++){
+   const step=document.createElement('div');
+   const label=document.createElement('dt');
+   const value=document.createElement('dd');
+   label.textContent=headings[i];
+   value.textContent=selected[i];
+   step.append(label,value);
+   flow.append(step);
+  }
+  box.querySelector('.tip').textContent=headings[5]+'　'+selected[5];
+ }
+ cases.forEach((row,i)=>{
+  const button=document.createElement('button');
+  button.textContent=row[0];
+  button.onclick=()=>selectCase(i);
+  choices.append(button);
+ });
+ const wide=table.closest('.wide');
+ const more=document.createElement('details');
+ const summary=document.createElement('summary');
+ summary.textContent='展开全部场景对照表';
+ more.append(summary);
+ wide.before(box,more);
+ more.append(wide);
+ selectCase(0);
+}
+function sampleReview(box){
+ box.innerHTML='<h3>切换时刻，观察逐条回执</h3><p class="muted">用临时数据库执行真实处理函数。只读构建时的六步结果。</p><div id="acts" class="pickset"></div><div id="snap" aria-live="polite"></div>';
+ const reason=['首次意见与默认值不同。','只有一名处理人，其他人不会再次领到同一项。','这时仍有一张旧票据，不能把新版交给另一个人同时处理。','旧票据失效。刚写下的新意见仍然需要处理。','现在领到的是这一版的字段摘要。','重新读取后内容匹配。处理完成依然不代表发出过邮件。'];
+ const select=i=>{
+  const [label,p,r,w,out]=probes.review[i];
+  [...$('acts').children].forEach((b,k)=>b.setAttribute('aria-pressed',k===i));
+  $('snap').innerHTML='<div class="metrics">'+[['待处理',p],['处理中',r],['待补充',w],['本步回执',out||'—']].map(([k,v])=>'<div><b>'+esc(v)+'</b>'+k+'</div>').join('')+'</div><p class="tip">'+reason[i]+'</p>';
+ };
+ probes.review.forEach(([label],i)=>{const btn=document.createElement('button');btn.textContent=(i+1)+' '+label;btn.onclick=()=>select(i);$('acts').append(btn)});
+ select(0);
+}
+function sampleTrace(box){
+ const variants=[
+  ['基线',-1,'从输入到显示都保留了更正。','把同一轨迹加入回归集，同时测试过期和无证据。'],
+  ['缓存滞后',1,'请求仍指向旧的材料，后续全部忠实传递了旧值。','核对缓存的获取时点与版本，用获准的新鲜材料复跑。'],
+  ['压缩漏词',3,'原文和解析正确，进入模型前的摘要丢掉了否定词。','固定模型，把原句放回同一位置，检查结论是否恢复。'],
+  ['模型误读',4,'模型输入中有原句，生成出的断言却与证据矛盾。','固定证据，移除干扰项。对照提示与证据位置，检查是否需要拒答。'],
+  ['显示旧值',5,'原始结论正确，最终可见值过旧。','查版本选择和前端绑定，优先排除旧页面和浏览器状态。']];
+ box.innerHTML='<h3>同一句错误，第一处分歧在哪里？</h3><p class="muted">虚构调用轨迹。每次只注入一个故障，先沿行找差异，再核对原因。</p><div id="breaks" class="pickset"></div><div class="wide" tabindex="0"><table><thead><tr><th>边界</th><th>正确轨迹</th><th>选中样例</th></tr></thead><tbody id="spans"></tbody></table></div><details id="fault"><summary>核对第一处差异</summary><p id="fix" class="tip"></p></details>';
+ function select(i){
+  const [,stop,why,test]=variants[i];
+  [...$('breaks').children].forEach((btn,j)=>btn.setAttribute('aria-pressed',j===i));
+  $('spans').innerHTML=['请求','工具返回','解析','模型实际输入','原始答复','最终页面'].map((label,j)=>{
+   const value=j===0?'读取同一条来源':j===1?'新版 · 不提供住宿':'不提供住宿';
+   const actual=stop>=0&&j>=stop?(j===1?'旧版 · ':'')+'提供住宿':value;
+   return '<tr><td>'+label+'</td><td>'+value+'</td><td>'+actual+'</td></tr>'
+  }).join('');
+  $('fault').open=false;$('fix').textContent=why+' '+test
+ }
+ variants.forEach(([label],i)=>{let b=document.createElement('button');b.textContent=label;b.onclick=()=>select(i);$('breaks').append(b)});select(2)
+}
+function sampleKV(box){
+ box.innerHTML='<h3>把 K 和 V 分开舍入</h3><p class="muted">由 study_probe.py 计算。每行一个位置，浅色背景条为原始权重，深色条为选中方案。</p><div id="rounding" class="pickset"></div><div id="weights" aria-live="polite"></div>';
+ function select(i){
+  const base=probes.kv[0], d=probes.kv[i];
+  [...$('rounding').children].forEach((b,j)=>b.setAttribute('aria-pressed',j===i));
+  $('weights').innerHTML=d.weights.map((v,j)=>'<div class="kvrow"><div><strong>位置 '+(j+1)+'</strong><br><small>K₁ '+d.keys[j].toFixed(3)+'　V '+d.values[j].toFixed(3)+'</small></div><div class="kvbars"><div style="width:'+100*base.weights[j]+'%"></div><div style="width:'+100*v+'%"></div></div><code>'+(100*v).toFixed(2)+'%</code></div>').join('')+
+   '<p class="tip">输出坐标 <b>'+d.output.toFixed(6)+'</b>　变化 '+(d.output-base.output).toFixed(6)+'</p><p>'+['比较位置 1 和 2 的匹配分数。','第 1、2 个键的第一维落入同一格，权重相等。','本头权重完全没变。V 的变化经加权相加，部分相互抵消。','匹配权重和内容一起变化。不能用一个坐标的误差预测任务正确率。'][i]+'</p>';
+ }
+ probes.kv.forEach((d,i)=>{const b=document.createElement('button');b.textContent=d.label;b.onclick=()=>select(i);$('rounding').append(b)});select(0)
+}
+function timeline(box){
+ box.innerHTML='<div class="row apart"><h3>请求时间线</h3><span class="tag">离线数学模拟 · 无 GPU 数据</span></div><p class="muted">先预测：加大请求量，但最多并行两条，哪一段最先变长？每次只改一个条件。所有请求同时到达。</p><div id="simForm"></div><div id="simView" aria-live="polite"></div><div class="row"><button id="simReset">恢复默认</button><button id="longLoad">长输入示例</button></div>';
+ const inputs=[['输入 token',[128,512,1024,2048,3072],512],['输出 token',[1,32,64,128],32],['同时提交',[1,2,4,8],4],['运行上限',[1,2,4,8],2],['每个 KV 元素',[2,1],2],['时限 ms',[300,600,1000,1600,3000],1000]].map(([label,opts,v],i)=>{
+  const field=document.createElement('label'),sel=document.createElement('select');
+  field.textContent=label;sel.id='input'+i;
+  for(let n of opts)sel.add(new Option(n+(i===4?' 字节':''),n));sel.value=v;
+  field.append(sel);$('simForm').append(field);return sel
+ });
+ function run(){
+  const [l,g,n,cap,bytes,limit]=inputs.map(s=>Number(s.value));
+  const each=2*32*8*128*bytes*(l+g)/1048576;
+  const width=Math.min(n,cap,Math.floor(512/each));
+  if(width<1){$('simView').textContent='单条预留超出预算。';return}
+  let clock=0,rows=[];
+  while(rows.length<n){
+   const b=Math.min(width,n-rows.length),p=l/8*(1+0.6*(b-1)),d=(g-1)*(8+2*(b-1));
+   for(let j=0;j<b;j++)rows.push([clock,p,d,clock+p,clock+p+d]);
+   clock+=p+d
+  }
+  const p95=rows[Math.ceil(n*.95)-1],ok=rows.filter(x=>x[4]<=limit+1e-8).length;
+  const metrics=[['P95 首字 ms',p95[3].toFixed(1)],['输出 token/s',(g*n*1000/clock).toFixed(1)],['峰值预留 MiB',(width*each).toFixed(1)],['按时完成',ok+' / '+n]];
+  const unit=100/clock;
+  $('simView').innerHTML='<div class="metrics">'+metrics.map(([name,x])=>'<div><b>'+x+'</b>'+name+'</div>').join('')+'</div>'+
+   '<p class="muted">每条预留 '+each.toFixed(1)+' MiB，预算 512 MiB，首批可跑 '+width+' 条。按保守预留估算，未计权重与工作区。</p>'+
+   '<div class="legend row"><span>排队</span><span>预填充至首字</span><span>其余解码</span><span>虚线为时限</span></div>'+
+   '<div class="simline"><small>请求</small><div class="row apart"><small>0</small><small>'+clock.toFixed(1)+' ms</small></div><small>完成 ms</small></div>'+
+   rows.map(([w,p,d,f,end],i)=>'<div class="simline"><strong>R'+(i+1)+'</strong><div class="simbar">'+[w,p,d].map(v=>'<span style="width:'+v*unit+'%"></span>').join('')+(limit<clock?'<i style="left:'+limit*unit+'%"></i>':'')+'</div><strong class="'+(end>limit+1e-8?'late':'')+'">'+end.toFixed(1)+(end>limit+1e-8?' 超':'')+'</strong></div>').join('')+
+   '<div class="tip">最后一条的首字时间 '+p95[3].toFixed(1)+' ms = 排队 '+p95[0].toFixed(1)+' + 预填充 '+p95[1].toFixed(1)+'。其余解码 '+p95[2].toFixed(1)+' ms。'+(width<Math.min(n,cap)?'当前受 KV 预算限制。':width<n?'当前受运行上限限制。':'全部进入首批。')+'</div><p class="muted">固定批次，同一行终点代表完成时刻。每次调参都会重设横轴。红色“超”表示未赶上时限。教学模型假定量化只影响容量，未模拟内核和质量变化。</p>';
+ }
+ function reset(values){inputs.forEach((ctrl,i)=>ctrl.value=String(values[i]));run()}
+ $('simForm').onchange=run;$('simReset').onclick=()=>reset([512,32,4,2,2,1000]);$('longLoad').onclick=()=>reset([2048,32,4,2,2,1000]);run()
+}
+function study(c){
+ const panel=$('article');
+ const steps={N04:sampleReview,N05:sampleTrace,N07:sampleKV,N08:timeline};
+ if(steps[c.id]){
+  const box=document.createElement('div');box.className='lab';
+  if(c.id==='N07')panel.children[2].append(box);else panel.prepend(box);
+  steps[c.id](box)
+ }
+ if(c.id==='N09'){
+  const solution=panel.children[2],wrap=document.createElement('details');
+  wrap.innerHTML='<summary>我已完成手算，核对结果</summary>';wrap.className='challenge';solution.before(wrap);wrap.append(solution);
+ }
+ const row=document.createElement('div');row.className='row smallGap';
+ for(const key of ({N01:['E01','P02'],N02:['E05'],N03:['E01','E03'],N04:['E04','E02'],N05:['E06','E08'],N06:['E07'],N07:['N08'],N08:['E08','N09'],N09:['R04','E02']}[c.id]||[])){
+  const b=document.createElement('button');b.dataset.jump=key;b.textContent=key+'　'+cards[key].title;row.append(b)
+ }
+ panel.append(row);$('rubric').before($('work'));$('notes').placeholder='合上原理，用自己的话写出预测、反例或仍解释不清的步骤。';
+ $('notes').previousElementSibling.querySelector('label').textContent='我的源码笔记';
+ const link=document.querySelector('.foot a');link.href='PSM源码学习笔记.md';link.textContent='打开图文原稿';
+}
+function experiment(c){
+ if(c.id[0]==='N'){study(c);return}
+ if(c.id==='P02'){productComparison();return}
+ const box=document.createElement('div');box.className='lab';
+ if(c.id==='P01'||c.id==='P05')$('interactive').replaceChildren(box);
+ else if(c.id==='R01')$('article').children[2].append(box);
+ else $('answer').append(box);
+ if(['E01','R01'].includes(c.id)){
+  box.innerHTML='<div class="row apart"><h3>13 步公告回放</h3><small>真实台账代码 / 合成输入</small></div><div class="row smallGap"><button id="back">上一步</button><strong id="step"></strong><button id="forward">下一步</button></div><input type="range" min="1" max="'+lab.steps.length+'" id="slider" aria-label="选择回放步骤"><div id="numbers" class="metrics"></div><div id="explain" aria-live="polite"></div><details><summary>查看全部步骤与截止日</summary><div class="wide" tabindex="0"><table><thead><tr>'+['步','输入','任务','证据','命中','对象','待发','新增提醒','甲市原岗截止'].map(x=>'<th>'+x+'</th>').join('')+'</tr></thead><tbody>'+lab.steps.map(x=>'<tr>'+x.map(v=>'<td>'+esc(v)+'</td>').join('')+'</tr>').join('')+'</tbody></table></div></details>';
+  function step(i){
+   let x=lab.steps[i-1];$('slider').value=i;$('step').textContent=i+' / '+lab.steps.length+'　'+x[1];
+   $('numbers').innerHTML=['证据','命中','对象','待发'].map((v,n)=>'<div><b>'+x[n+3]+'</b>'+v+'</div>').join('');
+   $('back').disabled=i===1;$('forward').disabled=i===lab.steps.length;
+   $('explain').innerHTML='<p>本步新增 '+x[7]+' 条提醒，甲市原岗有效截止日为 '+x[8]+'。</p>'+ (i===12?'<p class="warn">反例一。公司简称未映射，产生了第 4 个对象，但业务上应只有 3 个。</p>':i===13?'<p class="warn">反例二。无发布时间的历史页被采纳，截止日从 2 月 18 日回退至 1 月 24 日。</p>':i===4||i===6?'<p class="tip">发生了更新。旧的待发被替换，所以待发总数没有增加。</p>':'');
+   box.querySelectorAll('tbody tr').forEach((t,n)=>t.className=(n===i-1?'now ':'')+(n>=11?'edge':''))
+  }
+  $('slider').oninput=()=>step(+$('slider').value);$('back').onclick=()=>step(+$('slider').value-1);$('forward').onclick=()=>step(+$('slider').value+1);step(c.id==='E01'?3:13)
+ }else if(c.id==='E02'||c.id==='E03'){
+  box.innerHTML='<h3>双连接竞争的三次观测</h3><div class="metrics" style="grid-template-columns:repeat(3,1fr)">'+['各自新增数','竞争同一提醒','更正后的状态'].map((x,n)=>'<div>'+x+'<br><code>'+esc(lab.race[n].join(' / '))+'</code></div>').join('')+'</div><small>前两组结果已排序，不能据此确定哪个进程先提交。第三组按版本顺序显示。</small>';
+  if(c.id==='E02'){
+   box.insertAdjacentHTML('beforeend','<h3 class="smallGap">写入已经串行，为什么仍会双领？</h3><p class="muted">固定交错顺序。示范库把等待时间设为零，便于观察忙锁。计数表示会走入执行分支的人数。</p><div class="row"><button id="less">上一步</button><span id="pos"></span><button id="more">下一步</button></div><div id="raceView" aria-live="polite"></div>');
+   let pos=1;
+   function redraw(){
+    $('pos').textContent='步骤 '+pos+' / 4';$('less').disabled=pos<=1;$('more').disabled=pos>=4;
+    $('raceView').innerHTML=lab.traces.map((t,i)=>'<p><b>'+(i?'对照二　短事务内复查':'对照一　各自读取，无条件写入')+'</b></p><div class="wide" tabindex="0"><table><thead><tr><th>连接</th><th>操作</th><th>当前结果</th><th>乙可见状态</th><th>胜者数</th></tr></thead><tbody>'+t.slice(0,pos).map((row,j)=>'<tr class="'+(j===pos-1?'now':'')+'">'+row.map(x=>'<td>'+esc(x)+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>').join('')+
+    '<p class="tip">'+['甲都读到了 pending。只有第二种方式已经取得写权限。','第一组两边都认为自己有资格。第二组乙尚未进入写事务，锁忙并不等于资格不符。','两边库里都只显示 claimed。现在让乙继续。','结果行看起来完全相同。第一组有两个执行者，第二组乙在新事务里看到已占用，只有一个执行者。'][pos-1]+'</p>'
+   }
+   $('less').onclick=()=>{pos--;redraw()};$('more').onclick=()=>{pos++;redraw()};redraw()
+  }
+ }else if(c.id==='E04'){
+  sampleReview(box)
+ }else if(c.id==='E05'){
+  box.innerHTML='<h3>连续故障后的最早可试时间</h3><div class="row smallGap" id="kinds"></div><p id="delay" class="tip" aria-live="polite"></p><small>固定时钟下逐次等到准入再制造同一失败。数值为本次失败后等待的分钟数，非累计时间。未访问线上服务。</small>';
+  for(let [key,txt] of Object.entries({timeout:'超时',verification:'验证',restricted:'访问受限',login:'退出登录'})){
+    let b=document.createElement('button');b.textContent=txt;$('kinds').append(b);b.onclick=()=>{
+     for(let x of $('kinds').children)x.setAttribute('aria-pressed',x===b);
+     $('delay').textContent=key+'　'+lab.delays[key].map((v,i)=>v===null?'人工恢复，无倒计时':'第 '+(i+1)+' 次等 '+v+' 分钟').join('，')
+    }
+  }$('kinds').firstChild.click()
+ }else if(c.id==='E07'){
+  allowedRoutes(box)
+ }else if(c.id==='E08'){
+  diagnose(box)
+ }else if(c.id==='P05'){
+  packaging(box)
+ }else if(c.id==='P01'){
+  box.innerHTML='<h3>自主规划已确定，谁来运行它？</h3><div class="picks">'+['脱离宿主仍要运行','多个 Agent 共用状态','非技术同事要共同审核','需要收录当前网页','同时解析非结构化文本','任务需要多轮补查和恢复'].map((t,n)=>'<label class="tick"><input type="checkbox" data-opt="'+n+'">'+t+'</label>').join('')+'</div><div class="tip" id="route" aria-live="polite"></div><small>这是选型练习，不会安装工具、开通服务或修改现有任务。</small>';
+  const choices=Array.from(box.querySelectorAll('[data-opt]'));
+  function route(){
+    const [bg,multi,team,browser,llm,graph]=choices.map(c=>c.checked);
+    let path=bg?'独立 Agent 服务':'现有 Agent 宿主与 Skill';
+    const lines=[bg?'由定时器唤醒独立进程，模型基于证据选择工具，服务记录进度并限制预算。':'让宿主模型决定补查与停止。PSM 校验来源、预算和动作权限。'];
+    if(team)lines.push('增加共享后端与审核网页，隔离个人状态和授权。');
+    if(multi)lines.push('让 MCP 转发到同一份状态，按身份隔离权限，避免每个客户端另建库。');
+    if(browser)lines.push('用扩展收录选定页面，保持原有规划入口。');
+    if(llm)lines.push('另加字段抽取与原文比对，单步抽取不能替代自主决策。');
+    if(graph)lines.push(bg?'优先评估 LangGraph 的检查点、恢复与人工确认。':'测试宿主中断后能否从 PSM 台账续办。');
+    $('route').innerHTML='<b>建议先试　'+path+'</b><br>'+lines.join(' ')
+  }box.onchange=route;route()
+ }else box.remove();
+}
+function serial(r){return JSON.stringify([r.s,r.v,r.note,r.choice,r.done])}
+function dirty(){return all.filter(c=>draft[c.id]&&base[c.id]!==serial(draft[c.id]))}
+function historyList(){
+ const changes=dirty();$('diff').disabled=!changes.length;$('diff').textContent='复制改动（'+changes.length+'）';
+ $('history').innerHTML=all.filter(c=>draft[c.id]).map(c=>{let r=draft[c.id];return '<article><button class="flat" data-jump="'+c.id+'">'+c.id+'　'+esc(c.title)+'</button>　<small>'+state(c)+(changes.includes(c)?'　待复制':'')+'</small><p>'+esc(r.note||'无补充笔记')+'</p><small>'+esc(r.choice?'预测　'+r.choice+'　':'')+'能解释 '+r.done.length+' 项</small></article>'}).join('')||'<p>还没有个人记录。选择答案、写笔记或标记复习后会出现在这里。</p>'
+}
+$('records').onclick=()=>{$('manual').hidden=true;$('notice').textContent='';historyList();$('book').showModal()};
+$('close').onclick=()=>$('book').close();
+$('diff').onclick=async()=>{
+ const entries=dirty().map(c=>[c,rec(c.id)]);if(!entries.length)return;
+ const data=['请根据下面的练习记录帮我复盘，指出一处遗漏的假设，再出一道迁移题。内容仅供讨论。',...entries.map(([c,r])=>c.id+' '+c.title+'　'+state(c)+'\n'+(r.choice?'我的预测　'+r.choice+'\n':'')+'我的笔记　'+(r.note||'（空）')+'\n自评能解释　'+(r.done.join(' / ')||'未勾选'))].join('\n\n');
+ $('diff').disabled=true;$('manual').hidden=true;
+ try{await navigator.clipboard.writeText(data);let ok=true;
+  for(let [c,r] of entries){if(put('copy.'+c.id,serial(r)))base[c.id]=serial(r);else ok=false}
+  $('notice').textContent=ok?'已复制。请按需要粘贴到对话。':'内容已复制，部分进度未能保存。';
+ }catch{$('notice').textContent='浏览器不允许复制，已保留改动。请手动复制下方内容。';$('manual').hidden=false;$('manual').value=data;$('manual').select()}
+ historyList()
+};
+$('backup').onclick=()=>{
+ const link=document.createElement('a');link.href=URL.createObjectURL(new Blob([JSON.stringify({format:'psm.study.1',records:draft},null,2)],{type:'application/json'}));link.download='PSM-研习备份.json';link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1500);$('notice').textContent='已请求下载，备份含个人笔记，请妥善保管。'
+};
+$('load').onclick=()=>$('file').click();
+$('file').onchange=async()=>{
+ const f=$('file').files[0];if(!f)return;
+ try{
+  if(f.size>5000000)throw Error();
+  let data=JSON.parse(await f.text());if(data.format!=='psm.study.1'||!data.records||Array.isArray(data.records)||typeof data.records!=='object')throw Error();
+  const entries=Object.entries(data.records);if(!entries.every(([k,v])=>Object.hasOwn(cards,k)&&valid(v)&&(!cards[k].question?v.pick===null:true)))throw Error();
+  let n=0,failed=0;for(const [k,r] of entries){if(draft[k]||read(k))continue;draft[k]=r;if(!put(k,r))failed++;n++}
+  $('notice').textContent='已补入 '+n+' 项，跳过 '+(entries.length-n)+' 项已有记录。'+(failed?'部分数据仅在内存中，请备份。':'');
+  index();page();historyList()
+ }catch{$('notice').textContent='备份格式、大小或编号不匹配，未导入。'}
+ finally{$('file').value=''}
+};
+go(id);
+</script></body></html>

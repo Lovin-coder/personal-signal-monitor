@@ -164,3 +164,15 @@ class JobReviewTest(unittest.TestCase):
                 future.result(timeout=15)
         self.assertEqual([r["extra"]["entry"] for r in self.read()],
                          ["https://example.org/apply/1", "https://example.org/apply/2"])
+
+    def test_official_reference_does_not_supply_an_application_entry(self):
+        review = {"official_reference": "https://example.org/campus", "verify": "同岗入口待核"}
+        scan = self.add(SC, dict(ONE, review=review))
+        jobs.sync(self.page, self.db, scan)
+        job, = self.read()
+        self.assertEqual(job["extra"], review)
+        self.assertNotIn("entry", job["extra"])
+        self.assertEqual(job["url"], ONE["url"])
+        scan["items"][0]["review"]["official_reference"] = "javascript:alert(1)"
+        with self.assertRaises(ValueError):
+            jobs.sync(self.page, self.db, scan)

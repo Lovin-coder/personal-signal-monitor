@@ -238,7 +238,7 @@ def observe(db, call, data, meta, clock):
 
 
 def plan(db, task, clock, candidates=()):
-    from .retrieval import XHS_WINDOW, XHS_TASK_LIMIT, XHS_SHARED_LIMIT
+    from . import xhs_routes
     require(task in INTERVALS, "仅支持银行与寒假实习")
     require(isinstance(candidates,(list,tuple)) and len(candidates)<=200 and all(map(valid,candidates)),
             "候选只传笔记编号")
@@ -251,10 +251,7 @@ def plan(db, task, clock, candidates=()):
         LEFT JOIN notes n ON w.note_id=n.note_id WHERE w.task=? ORDER BY w.priority,w.next_review_at,w.note_id""",(task,))}
     due=[s for s in subs.values() if s["status"]=="active" and s["next_review_at"]<=clock.isoformat()]
     ids=list(dict.fromkeys(candidates))
-    total,own=db.execute("""SELECT count(*),coalesce(sum(task=?),0) FROM calls WHERE provider='xhs'
-           AND started>? AND status NOT IN ('cache','busy','blocked','stale')""",
-           (task,(clock-dt.timedelta(seconds=XHS_WINDOW)).isoformat())).fetchone()
-    remaining=max(0,min(XHS_SHARED_LIMIT-total,XHS_TASK_LIMIT-own))
+    remaining,own=xhs_routes.task_budget(db,clock,task)
     # Keep overdue items visible even if the suggested number of requests is zero.
     return {"task":task,"slot":f"{slot//60:02d}:{slot%60:02d}","focus":focus,
             "sources":(["官网核规则","小红书与牛客核进度","知乎补历史","百炼补公告"]

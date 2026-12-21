@@ -27,7 +27,8 @@ CREATE TABLE IF NOT EXISTS outage_tools(
 IMMEDIATE = {"login", "verification", "restricted", "quota", "tool_unavailable", "daily_quota"}
 TRANSIENT = {"timeout", "error", "unknown"}
 DIAGNOSTICS = {"check_login_status", "zhihu_connection_status",
-               "bailian_websearch_connection_status", "firecrawl_credit_usage"}
+               "bailian_websearch_connection_status", "firecrawl_credit_usage",
+               "baidu_connection_status", "tavily_usage"}
 ADVICE = {
     "verification": "暂时遇到验证提示。无需手动解除，冷却后由下一次正常业务请求核实。",
     "login": "请本人在原授权环境检查登录状态，完成官方登录后再解除本机暂停。",
@@ -53,11 +54,21 @@ def touch(db, provider, task):
                        (json.dumps(sorted(tasks | {task})), row["id"]))
 
 
-def report(db, source, reason, stamp):
+def unresolved(db, provider, scope):
+    row = active(db, provider)
+    if not row or provider != "xhs":
+        return bool(row)
+    return any(item[0].startswith("B/") == (scope == "xhs_b") for item in db.execute(
+        "SELECT tool FROM outage_tools WHERE outage_id=? AND cleared=0", (row["id"],)))
+
+
+def report(db, source, reason, stamp, *, scope=None):
     provider, tool, task = source["provider"], source["tool"], source["task"]
+    if scope == "xhs_b":
+        tool = "B/" + tool
     if reason not in IMMEDIATE:
         gate = db.execute("SELECT reason, consecutive FROM circuits WHERE provider=?",
-                          (provider,)).fetchone()
+                          (scope or provider,)).fetchone()
         if (reason not in TRANSIENT or not gate or gate["reason"] != reason
                 or gate["consecutive"] < 2):
             return
@@ -98,7 +109,7 @@ def usable(call, data):
         any(item.get(k) for k in ("id", "title", "summary", "url")) for item in data["items"])
 
 
-def confirm(db, call, data, stamp):
+def confirm(db, call, data, stamp, *, scope=None):
     """Require fresh evidence from the affected tool after the failure."""
     if not usable(call, data):
         return
@@ -107,7 +118,10 @@ def confirm(db, call, data, stamp):
         return
     for item in db.execute("SELECT * FROM outage_tools WHERE outage_id=? AND cleared=0",
                            (row["id"],)).fetchall():
-        if (item["tool"] == call["tool"] or item["tool"] in DIAGNOSTICS) and (
+        if item["tool"].startswith("B/") != (scope == "xhs_b"):
+            continue
+        tool = item["tool"].removeprefix("B/")
+        if (tool == call["tool"] or tool in DIAGNOSTICS) and (
                 dt.datetime.fromisoformat(call["started"]) >= dt.datetime.fromisoformat(item["failed_at"])):
             db.execute("UPDATE outage_tools SET cleared=1 WHERE outage_id=? AND tool=?",
                        (row["id"], item["tool"]))
@@ -127,8 +141,10 @@ def records(db, view):
         row["tasks"] = json.loads(row["tasks"])
         row["tools"] = [t[0] for t in db.execute(
             "SELECT tool FROM outage_tools WHERE outage_id=? ORDER BY tool", (row["id"],))]
-        row["advice"] = ("已恢复，当前无需操作。" if row["recovered_at"] else
-                         ADVICE.get(row["reason"], DEFAULT_ADVICE))
+        advice = ADVICE.get(row["reason"], DEFAULT_ADVICE)
+        if row["reason"] == "daily_quota" and row["provider"] in ("baidu","baidu_fetch"):
+            advice = ("百度网页抓取" if row["provider"] == "baidu_fetch" else "百度搜索") + "今日免费额度已用完，次日北京时间零点后按需复核，保持免费用尽停止。"
+        row["advice"] = "已恢复，当前无需操作。" if row["recovered_at"] else advice
         output.append(row)
     return output
 

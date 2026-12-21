@@ -54,6 +54,8 @@ def error_code(value):
         "DataInspectionFailed", "ModelNotFound", "InvalidAccessKeyId", "InvalidArgument",
         "NO_CONNECTOR", "NO_AUTH", "INVALID_SCOPE", "INVALID_RESPONSE", "QUOTA_QUERY_FAILED",
         "QUOTA_MISSING", "DAY_CHANGED",
+        "RATE_LIMIT_SEARCH_QPS", "QUOTA_USER_DAILY_FREE", "BILLING_INSUFFICIENT_BALANCE",
+        "TAVILY_FREE_LIMIT", "TAVILY_USAGE_UNAVAILABLE", "INVALID_RESERVATION",
     }:
         return value
     return None

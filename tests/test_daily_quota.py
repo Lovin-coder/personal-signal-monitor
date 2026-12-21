@@ -138,7 +138,7 @@ class DailyQuotaTests(unittest.TestCase):
 
     def test_skip_cache_only_missing_diagnostics_and_busy_do_not_fetch(self):
         self.assertEqual(self.begin(task="high_match_job_scan")["status"], "skipped")
-        self.assertEqual(self.begin(task="hainan666")["status"], "skipped")
+        self.assertEqual(self.begin(task="hainan666", cache_only=True)["status"], "blocked")
         self.assertEqual(self.begin(cache_only=True)["status"], "blocked")
         self.assertEqual(self.begin(tool_missing=True)["status"], "blocked")
         self.finish(self.begin(tool="zhihu_connection_status"))
@@ -149,6 +149,11 @@ class DailyQuotaTests(unittest.TestCase):
         self.assertEqual(self.begin(task=WINTER)["status"], "busy")
         self.fetch.assert_not_called()
         self.finish(ticket)
+
+    def test_air_routine_search_still_requires_a_free_quota(self):
+        self.left[SITE] = 0
+        self.assert_exhausted(self.begin(task="hainan666"))
+        self.fetch.assert_called_once()
 
     def test_last_free_call_is_shared_across_workers_and_cache_remains_usable(self):
         self.left[SITE] = 1

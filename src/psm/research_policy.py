@@ -1,0 +1,102 @@
+"""Trusted local bindings. A request selects a task, never its grants or account."""
+from dataclasses import dataclass
+
+from . import search_budget
+
+
+# TTL in seconds. Only public reads and diagnostics belong in this registry.
+READ_TOOLS = {
+    "xhs": {"search_feeds": 1800, "get_feed_detail": 1200, "check_login_status": 180, "user_profile": 3600},
+    "zhihu": {"zhihu_search": 3600, "global_search": 3600, "zhihu_connection_status": 900},
+    "bailian": {"bailian_web_search": 3600, "bailian_websearch_connection_status": 900},
+    "firecrawl": {"firecrawl_search": 3600, "firecrawl_scrape": 3600, "firecrawl_credit_usage": 300},
+    "web": {"search": 1200, "open": 1800},
+} | search_budget.TOOLS
+COMMUNITY = frozenset({"xhs", "zhihu"})
+AIR_GAPS = frozenset({"window", "availability", "rules"})
+MANUAL_SEARCH_TASK = "public_search_manual"
+
+
+@dataclass(frozen=True)
+class Access:
+    providers: frozenset[str]
+    xhs_gaps: frozenset[str] = frozenset()
+
+    def permits(self, provider, tool):
+        return provider in self.providers and tool in READ_TOOLS.get(provider, {})
+
+
+@dataclass(frozen=True)
+class Budget:
+    # Task limits can be tightened without changing the shared account limits.
+    xhs_limit: int
+    firecrawl_searches: int = 1
+    firecrawl_pages: int = 2
+
+
+@dataclass(frozen=True)
+class Task:
+    purpose: str
+    mode: str
+    access: Access
+    budget: Budget
+    xhs_primary: str
+    review_actions: bool = False
+
+
+PUBLIC = Access(frozenset(READ_TOOLS))
+OFFICIAL = Access(PUBLIC.providers - COMMUNITY)
+FLIGHT = Access(PUBLIC.providers, AIR_GAPS)
+SHARED = Budget(12)
+XHS_WINDOW = 1800
+XHS_SHARED_LIMIT = 18
+
+# Keep the existing identifiers for cache consumers, audits, and subscriptions.
+TASKS = {
+    MANUAL_SEARCH_TASK: Task("public", "manual", PUBLIC, SHARED, "B", True),
+    "phd_admissions": Task("admissions", "manual", PUBLIC, SHARED, "B", True),
+    "winter_internship": Task("internship", "scheduled", PUBLIC, SHARED, "A"),
+    "bank_and_cmb_internship": Task("bank_progress", "scheduled", PUBLIC, SHARED, "A"),
+    "interview_inbox": Task("interview_research", "scheduled", PUBLIC, SHARED, "A"),
+    "hainan666": Task("flight", "scheduled", FLIGHT, SHARED, "A"),
+    "sichuan_talent_introduction": Task("talent", "scheduled", OFFICIAL, SHARED, "A"),
+    "state_owned_recruitment": Task("recruitment", "scheduled", OFFICIAL, SHARED, "A"),
+    "high_match_job_scan": Task("matching", "scheduled", OFFICIAL, SHARED, "A"),
+}
+
+
+def allowed(task, provider, tool):
+    policy = TASKS.get(task)
+    return bool(policy and policy.access.permits(provider, tool))
+
+
+def skip_reason(task, provider, tool, params, gap):
+    access = TASKS[task].access
+    if not access.permits(provider, tool):
+        return "provider_disabled"
+    if provider == "xhs" and access.xhs_gaps and gap not in access.xhs_gaps:
+        return "announcement_gap_required"
+    if COMMUNITY.isdisjoint(access.providers):
+        if provider in search_budget.TOOLS:
+            search_budget.cost(provider, tool, params)
+        if search_budget.community_requested(params):
+            return "provider_disabled"
+        if provider == "web":
+            for kind in ("search_query", "open", "find"):
+                for row in params.get(kind, []) or []:
+                    if isinstance(row, dict) and search_budget.community_requested({
+                        "query": row.get("q", ""), "url": row.get("ref_id", ""),
+                        "include_domains": row.get("domains") or [],
+                    }):
+                        return "provider_disabled"
+    return None
+
+
+def describe(task):
+    p = TASKS[task]
+    return dict(task=task, purpose=p.purpose, mode=p.mode, xhs_primary=p.xhs_primary,
+                tools={k: list(v) for k, v in READ_TOOLS.items() if k in p.access.providers},
+                xhs_gaps=sorted(p.access.xhs_gaps), review_actions=p.review_actions,
+                budget=dict(xhs_task_limit=p.budget.xhs_limit, xhs_shared_limit=XHS_SHARED_LIMIT,
+                            xhs_window=XHS_WINDOW, daily=search_budget.DAILY, monthly=search_budget.MONTHLY,
+                            firecrawl_searches=p.budget.firecrawl_searches, firecrawl_pages=p.budget.firecrawl_pages))

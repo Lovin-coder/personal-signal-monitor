@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline' file:; connect-src http://127.0.0.1:38471; base-uri 'none'; form-action 'none'">
 <title>岗位投递审核 · PSM</title>
 <style>
 *{box-sizing:border-box}
@@ -25,7 +25,6 @@ button:disabled{cursor:default}
 button:hover:enabled,.link:hover{border-color:var(--teal);color:var(--teal);background:#f0faf7}
 button[aria-pressed=true],.primary,.link.primary{color:white;background:var(--teal);border-color:var(--teal)}
 header button{background:#244650;border-color:#54737a;font-size:13px}
-header #summary{background:#a8edda;color:#0f3b35;border-color:transparent}
 details{margin:12px 0;color:var(--dim);font-size:13px}
 details[open],aside,article{border:1px solid var(--line);background:white;border-radius:14px}
 details[open]{padding:14px 20px}
@@ -36,9 +35,9 @@ details :is(textarea,p){margin:8px 0}
 .toolbar{margin-bottom:16px}
 input[type=search]{flex:1;min-width:210px}
 main{display:grid;grid-template-columns:minmax(330px,36%) minmax(0,1fr);gap:18px;align-items:start;margin-bottom:22px}
-aside{overflow:hidden}
-aside>.row{padding:12px 16px;background:#fafcfc;border-bottom:1px solid var(--line)}
-#list{overflow:auto;max-height:calc(100vh - 345px);min-height:310px}
+aside{position:sticky;top:10px;height:calc(100vh - 20px);height:calc(100dvh - 20px);display:flex;flex-direction:column;overflow:hidden}
+aside>.row{flex:none;padding:12px 16px;background:#fafcfc;border-bottom:1px solid var(--line)}
+#list{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain}
 #list button{display:block;width:100%;padding:14px 16px;border:0;border-bottom:1px solid #e7eded;text-align:left;border-radius:0;border-left:4px solid transparent;overflow-wrap:anywhere}
 #list button[aria-current=true]{background:var(--pale);border-left-color:var(--teal)}
 #list strong{display:block;margin:5px 0 3px;font-size:15px;line-height:1.45}
@@ -84,16 +83,27 @@ textarea{width:100%;resize:vertical;display:block;margin-top:8px}
 #notice{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);border-radius:9px;background:#133a40;color:white;padding:12px 22px;box-shadow:0 4px 18px #18313730}
 #notice:empty{display:none}
 #stored.alert{color:#a13f16}
-@media(max-width:840px){main{grid-template-columns:1fr}#list{max-height:29vh;min-height:0}article{padding:16px}#tabs{gap:6px}#tabs button{font-size:13px;gap:5px;padding:6px 10px}#tabs b{font-size:17px}select{max-width:100%;flex:auto}.toolbar{gap:6px}header .wrap{padding-block:14px}}
+#lastBatch{margin-top:16px;background:#f8fbfa;border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+#batchEntries{list-style:none;padding:0;margin:10px 0 0;display:grid;gap:8px}
+#batchEntries li{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px}
+#batchEntries button{text-align:left;overflow-wrap:anywhere}
+#mailBox{max-width:min(760px,92vw);max-height:86vh;width:100%;border:1px solid var(--line);border-radius:12px;padding:20px;color:var(--ink)}
+#mailBox::backdrop{background:#10293080}
+#mailPreview pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f4f8f7;padding:12px;font:inherit}
+#materialControls{margin:8px 0}
+#batchStatus{margin-top:6px}
+@media(max-width:840px){main{grid-template-columns:1fr}aside{position:static;height:auto}#list{max-height:29vh;overscroll-behavior:auto}article{padding:16px}#tabs{gap:6px}#tabs button{font-size:13px;gap:5px;padding:6px 10px}#tabs b{font-size:17px}select{max-width:100%;flex:auto}.toolbar{gap:6px}header .wrap{padding-block:14px}}
 @media(max-width:480px){.fact-list>div{grid-template-columns:minmax(0,1fr);gap:1px}.job-heading{row-gap:3px}}
 </style>
 </head>
 <body>
 <header><div class="wrap">
 <div><h1><small>PSM</small>岗位投递审核</h1><p id="caption">本机公开岗位 · 北京时间</p></div>
-<div class="action"><button id="summary">复制增量</button><button id="export">导出增量</button></div>
+<div class="action" id="reviewTools"></div>
 </div></header>
 <div class="wrap">
+<section id="lastBatch" aria-labelledby="lastBatchTitle"><div class="row"><h3 id="lastBatchTitle">上一批待复核</h3><button id="finishBatch">完成本批审核</button></div>
+<p class="sub" id="batchStatus"></p><ul id="batchEntries"></ul></section>
 <nav id="tabs" aria-label="工作清单"></nav>
 <div class="toolbar">
 <input type="search" id="query" aria-label="搜索岗位" placeholder="搜索单位、城市、岗位、编号或备注">
@@ -118,15 +128,20 @@ textarea{width:100%;resize:vertical;display:block;margin-top:8px}
 <section id="review">
 <div class="row"><h3>我的审核意见</h3><span role="status" id="stored"></span></div>
 <div id="states" class="action"></div>
+<div id="materialControls" class="action"></div>
+<p id="materialPrompt" class="sub"></p>
 <label for="memo">跟进备注</label>
 <textarea id="memo" rows="3" placeholder="需要核实的条件、准备材料、下一步和跟进日期…"></textarea>
-<div class="foot"><span>仅本人标记已投。网页不会提交申请或发送邮件。</span><div class="action"><button id="prev">上一条</button><button id="next">下一条</button></div></div>
+<div class="foot"><div class="action"><button id="prev">上一条</button><button id="next">下一条</button></div></div>
 </section>
 </article>
 </main>
 </div>
 <div id="notice" role="status"></div>
+<dialog id="mailBox" aria-labelledby="mailTitle"><h2 id="mailTitle">确认发送</h2><div id="mailPreview"></div><div class="action"><button class="primary" id="open163">打开 163 确认窗口</button><button id="closeMail">返回</button></div><p class="sub" id="mailStatus" role="status"></p></dialog>
 <!--DATA-->
+<!--MAIL-DATA-->
+<script src="./review-sync-jobs.js"></script>
 <script>
 /*SCRIPTS*/
 </script>

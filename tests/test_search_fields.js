@@ -54,7 +54,15 @@ async function exercise() {
     ]}}}),
     mcp__bailian_websearch__bailian_web_search:async()=>packet({status:200,request_id:"private-fixture",
       tools:[],pages:[{snippet:"可用短摘",title:"示例结果",url:"https://example.org/position",
-        hostname:"example.org",hostlogo:"private-fixture"}]})
+        hostname:"example.org",hostlogo:"private-fixture"}]}),
+    mcp__baidu_search__baidu_web_search:async args=>{
+      assert.equal(args.psm_call_id,'example');
+      return packet({items:[{title:'百度公告',url:'https://example.org/baidu',summary:'公开摘要',published_at:'2026-12-18'}]});
+    },
+    mcp__tavily__tavily_extract:async args=>{
+      assert.equal(args.psm_call_id,'example');
+      return packet({items:[{title:'网页正文',url:'https://example.org/doc',summary:'内容'.repeat(3000)}],partial:true,creditsUsed:1});
+    }
   };
   const m = factory("bank_and_cmb_internship", io);
   const all = await m.call("zhihu", "global_search", {query:"示例",count:20});
@@ -96,6 +104,24 @@ async function exercise() {
   assert.deepEqual(ali.payload.items,[{
     id:"",title:"示例结果",url:"https://example.org/position",summary:"可用短摘",date:""
   }]);
+  io.mcp__baidu_search__baidu_web_fetch=async args=>{
+    assert.equal(args.psm_call_id,'example');
+    return packet({items:[{url:args.url,title:'公告',summary:'正文'.repeat(500)}]});
+  };
+  const fetched=await m.call('baidu','baidu_web_fetch',{url:'https://example.org/doc'});
+  assert.equal(fetched.payload.items[0].summary_truncated,true);
+  assert.equal(fetched.payload.items[0].title,'公告');
+  const baidu=await m.call('baidu','baidu_web_search',{query:'公开招聘'});
+  assert.equal(baidu.payload.items[0].date_kind,'published');
+  assert.equal(baidu.payload.items[0].title,'百度公告');
+  const extracted=await m.call('tavily','tavily_extract',{urls:['https://example.org/doc']});
+  assert.equal(extracted.status,'partial');
+  assert.equal(extracted.units,1);
+  assert.equal(extracted.payload.items[0].summary_truncated,true);
+  io.mcp__baidu_search__baidu_web_search=async()=>packet({error_kind:'quota',error_code:'QUOTA_USER_DAILY_FREE'});
+  const baiduQuota=await m.call('baidu','baidu_web_search',{query:'另一个公开查询'});
+  assert.equal(baiduQuota.status,'quota');
+  assert.equal(baiduQuota.error_code,'QUOTA_USER_DAILY_FREE');
   io.mcp__bailian_websearch__bailian_web_search=async()=>{
     throw Object.assign(new Error("private-fixture"),{status:429});
   };

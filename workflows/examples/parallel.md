@@ -48,6 +48,8 @@ python -B -X utf8 $runner @opts deliveries
 
 PSM 本机扫描可在单条岗位上增加 `{"details":{"job_code":"DEV-01","degree":"硕士及以上","availability":"本批已开放","evidence":"示例公告的岗位表及报名章节"}}`。正式截止继续用顶层 `deadline`。入口、匹配和关键待核继续用 `review`。同版证据补详情可直接同步页面，沿用其他字段及历史编号。字段清单见[桌面岗位审核页接口](../../docs/本地运行与配置.md#桌面岗位审核页)。
 
+更新审核页时按[邮件投递与批次复核规格](../../skills/research-review-page/references/page-spec.md#邮件投递与批次复核)保留稳定编号和个人决定。人工审核批次仅把待处理事项放入页首复核入口。适用邮件投递的条目使用本机逐封确认与发送记录，业务扫描流程以页面更新为止。
+
 | 可核实的情况 | 本地处理 |
 |---|---|
 | 同一变化已有明确云端记录、已发提醒或有效基线，且确实无须再报 | 仅对当前有效、未领取的 `pending` 记录 `suppress`。同时提供 `--basis cloud`、`local` 或 `baseline` 之一及 `--reference` 脱敏短编号。保留证据，禁止伪造送达 |

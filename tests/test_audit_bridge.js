@@ -61,6 +61,10 @@ async function main(){
   const ro = fake(binding);
   assert.deepEqual(await audit(task,true,ro,true),[[startedAt,startedAt+1,0]]);
   assert.deepEqual(ro.state,{reads:2,writes:0});
+  for(const name of ["xiaohongshu","mcp__xiaohongshu_b"]){
+    tool.server=name;
+    assert.deepEqual(await audit(task,true,fake(binding),true),[[startedAt,startedAt+1,1]]);
+  }
   console.log("PASS: local bindings, project boundary, pagination, metadata only");
 }
 main().catch(e=>{console.error(e); process.exitCode=1});

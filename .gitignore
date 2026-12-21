@@ -31,6 +31,7 @@
 /workflows/*.md
 !/workflows/public-research.md
 !/workflows/retrieval.md
+!/workflows/review-changes.md
 !/workflows/outages.md
 !/workflows/note-watch.md
 

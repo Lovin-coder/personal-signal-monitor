@@ -1,0 +1,523 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "求职交接 1.0 · 单项消息",
+  "$defs": {
+    "job": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "job_id",
+        "source_scope",
+        "source_id",
+        "organization",
+        "position",
+        "batch",
+        "location",
+        "jd_version",
+        "source_ref",
+        "verified_at",
+        "availability",
+        "deadline",
+        "channel",
+        "entry_ref",
+        "responsibilities",
+        "requirements",
+        "submission_requirements"
+      ],
+      "properties": {
+        "job_id": {"type":"string","minLength":1,"pattern":"\\S"},
+        "source_scope": {"enum":["jobs","winter","legacy","manual"]},
+        "source_id": {"anyOf":[{"type":"string","minLength":1,"pattern":"\\S"},{"type":"null"}]},
+        "business_key": {"anyOf":[{"type":"string","minLength":1,"pattern":"\\S"},{"type":"null"}]},
+        "aliases": {"type":"array","items":{"type":"string","minLength":1,"pattern":"\\S"},"minItems":0},
+        "organization": {"type":"string","minLength":1,"pattern":"\\S"},
+        "department": {"anyOf":[{"type":"string","minLength":1,"pattern":"\\S"},{"type":"null"}]},
+        "position": {"type":"string","minLength":1,"pattern":"\\S"},
+        "position_code": {"anyOf":[{"type":"string","minLength":1,"pattern":"\\S"},{"type":"null"}]},
+        "batch": {"anyOf":[{"type":"string","minLength":1,"pattern":"\\S"},{"type":"null"}]},
+        "location": {"anyOf":[{"type":"string","minLength":1,"pattern":"\\S"},{"type":"null"}]},
+        "graduation": {"anyOf":[{"type":"string","minLength":1,"pattern":"\\S"},{"type":"null"}]},
+        "jd_version": {"anyOf":[{"type":"string","minLength":1,"pattern":"\\S"},{"type":"null"}]},
+        "evidence_fp": {"anyOf":[{"type":"string","minLength":1,"pattern":"\\S"},{"type":"null"}]},
+        "source_ref": {"type":"string","minLength":1,"pattern":"\\S"},
+        "verified_at": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})$"
+            },
+            {"type":"null"}
+          ]
+        },
+        "availability": {"enum":["open","closed","unknown"]},
+        "deadline": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time",
+                  "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})$"
+                },
+                {"type":"string","format":"date","pattern":"^\\d{4}-\\d{2}-\\d{2}$"}
+              ]
+            },
+            {"type":"null"}
+          ]
+        },
+        "channel": {"enum":["mail","official","platform","dm","other","unknown"]},
+        "entry_ref": {"anyOf":[{"type":"string","minLength":1,"pattern":"\\S"},{"type":"null"}]},
+        "responsibilities": {"type":"array","items":{"type":"string","minLength":1,"pattern":"\\S"},"minItems":0},
+        "requirements": {"type":"array","items":{"type":"string","minLength":1,"pattern":"\\S"},"minItems":0},
+        "preferences": {"type":"array","items":{"type":"string","minLength":1,"pattern":"\\S"},"minItems":0},
+        "submission_requirements": {"type":"array","items":{"type":"string","minLength":1,"pattern":"\\S"},"minItems":0}
+      }
+    },
+    "application": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["application_id","job_id","review_status","review_revision","material_request"],
+      "properties": {
+        "application_id": {"type":"string","minLength":1,"pattern":"\\S"},
+        "job_id": {"type":"string","minLength":1,"pattern":"\\S"},
+        "preference": {"anyOf":[{"type":"string","minLength":1,"pattern":"\\S"},{"type":"null"}]},
+        "review_status": {"enum":["待审核","拟投","需修改","需核实","暂缓","不考虑","不投","已投","本人已投","微信已投","已发送","跟进中","已结束","未知"]},
+        "review_revision": {"anyOf":[{"type":"string","minLength":1,"pattern":"\\S"},{"type":"null"}]},
+        "review_note_ref": {"anyOf":[{"type":"string","minLength":1,"pattern":"\\S"},{"type":"null"}]},
+        "material_request": {"enum":["prepare","cancel","marked_ready","none","unknown"]},
+        "follow_up": {"type":"boolean"}
+      }
+    },
+    "artifact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind","source_path","attachment_path","filename","sha256","size_bytes"],
+      "properties": {
+        "kind": {"enum":["resume","other"]},
+        "source_path": {"type":"string","minLength":1,"pattern":"\\S"},
+        "attachment_path": {"anyOf":[{"type":"string","minLength":1,"pattern":"\\S"},{"type":"null"}]},
+        "filename": {"type":"string","minLength":1,"pattern":"^(?=.*\\S)[^<>:\"/\\\\|?*\\x00-\\x1f]+$"},
+        "sha256": {"type":"string","pattern":"^[a-f0-9]{64}$"},
+        "size_bytes": {"type":"integer","minimum":1}
+      },
+      "allOf": [
+        {
+          "if": {"properties":{"kind":{"const":"resume"}}},
+          "then": {
+            "properties": {
+              "source_path": {"pattern":"^(?!.*(?:^|/)\\.\\.(?:/|$))dist/[^\\\\:]+\\.[pP][dD][fF]$"},
+              "filename": {"pattern":"\\.[pP][dD][fF]$"}
+            }
+          }
+        }
+      ]
+    },
+    "match": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requirement","evidence_refs","gap"],
+      "properties": {
+        "requirement": {"type":"string","minLength":1,"pattern":"\\S"},
+        "evidence_refs": {"type":"array","items":{"type":"string","minLength":1,"pattern":"\\S"},"minItems":0},
+        "gap": {"anyOf":[{"type":"string","minLength":1,"pattern":"\\S"},{"type":"null"}]}
+      },
+      "anyOf": [
+        {"properties":{"evidence_refs":{"minItems":1}}},
+        {"properties":{"gap":{"type":"string","minLength":1,"pattern":"\\S"}}}
+      ]
+    },
+    "material": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "material_id",
+        "application_id",
+        "job_id",
+        "jd_version",
+        "review_revision",
+        "status",
+        "resume_variant",
+        "mode",
+        "artifacts",
+        "jd_matches",
+        "draft_ref",
+        "draft_version",
+        "checked_at",
+        "gaps"
+      ],
+      "properties": {
+        "material_id": {"type":"string","minLength":1,"pattern":"\\S"},
+        "application_id": {"type":"string","minLength":1,"pattern":"\\S"},
+        "job_id": {"type":"string","minLength":1,"pattern":"\\S"},
+        "jd_version": {"type":"string","minLength":1,"pattern":"\\S"},
+        "review_revision": {"type":"string","minLength":1,"pattern":"\\S"},
+        "status": {"enum":["ready_for_review","needs_info","needs_recheck"]},
+        "resume_variant": {"anyOf":[{"type":"string","minLength":1,"pattern":"\\S"},{"type":"null"}]},
+        "mode": {"enum":["files","form_only","confirmed_no_files","text_only"]},
+        "artifacts": {"type":"array","items":{"$ref":"#/$defs/artifact"},"minItems":0},
+        "jd_matches": {"type":"array","items":{"$ref":"#/$defs/match"},"minItems":0},
+        "draft_ref": {"anyOf":[{"type":"string","minLength":1,"pattern":"\\S"},{"type":"null"}]},
+        "draft_version": {"anyOf":[{"type":"string","minLength":1,"pattern":"\\S"},{"type":"null"}]},
+        "checked_at": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "date-time",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})$"
+            },
+            {"type":"null"}
+          ]
+        },
+        "gaps": {"type":"array","items":{"type":"string","minLength":1,"pattern":"\\S"},"minItems":0},
+        "output_refs": {"type":"array","items":{"type":"string","pattern":"\\S"},"uniqueItems":true}
+      },
+      "allOf": [
+        {
+          "if": {"properties":{"status":{"const":"ready_for_review"}},"required":["status"]},
+          "then": {
+            "properties": {
+              "checked_at": {
+                "type": "string",
+                "format": "date-time",
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})$"
+              },
+              "jd_matches": {"minItems":1}
+            },
+            "required": ["checked_at","jd_matches"]
+          }
+        },
+        {
+          "if": {
+            "properties": {"status":{"const":"ready_for_review"},"mode":{"const":"files"}},
+            "required": ["status","mode"]
+          },
+          "then": {"properties":{"artifacts":{"minItems":1}},"required":["artifacts"]}
+        },
+        {
+          "if": {
+            "properties": {"mode":{"enum":["form_only","confirmed_no_files","text_only"]}},
+            "required": ["mode"]
+          },
+          "then": {
+            "properties": {"artifacts":{"maxItems":0},"resume_variant":{"const":null}},
+            "required": ["artifacts","resume_variant"]
+          }
+        },
+        {
+          "if": {"properties":{"status":{"enum":["needs_info","needs_recheck"]}},"required":["status"]},
+          "then": {"properties":{"gaps":{"minItems":1}},"required":["gaps"]}
+        },
+        {
+          "if": {
+            "properties": {"draft_ref":{"type":"string","minLength":1,"pattern":"\\S"}},
+            "required": ["draft_ref"]
+          },
+          "then": {
+            "properties": {"draft_version":{"type":"string","minLength":1,"pattern":"\\S"}},
+            "required": ["draft_version"]
+          }
+        },
+        {
+          "if": {
+            "properties": {"artifacts":{"contains":{"properties":{"kind":{"const":"resume"}}}}},
+            "required": ["artifacts"]
+          },
+          "then": {
+            "properties": {"resume_variant":{"type":"string","minLength":1,"pattern":"\\S"}},
+            "required": ["resume_variant"]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {"const":"ready_for_review"},
+              "mode": {"enum":["form_only","text_only","confirmed_no_files"]}
+            }
+          },
+          "then": {"required":["output_refs"],"properties":{"output_refs":{"minItems":1}}}
+        }
+      ]
+    },
+    "submission": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "submission_id",
+        "application_id",
+        "job_id",
+        "material_id",
+        "submitted_at",
+        "channel",
+        "status",
+        "confirmation_source",
+        "receipt_ref",
+        "resume_sha256"
+      ],
+      "properties": {
+        "submission_id": {"type":"string","minLength":1,"pattern":"\\S"},
+        "application_id": {"type":"string","minLength":1,"pattern":"\\S"},
+        "job_id": {"type":"string","minLength":1,"pattern":"\\S"},
+        "material_id": {"anyOf":[{"type":"string","minLength":1,"pattern":"\\S"},{"type":"null"}]},
+        "submitted_at": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time",
+                  "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})$"
+                },
+                {"type":"string","format":"date","pattern":"^\\d{4}-\\d{2}-\\d{2}$"}
+              ]
+            },
+            {"type":"null"}
+          ]
+        },
+        "channel": {"enum":["mail","official","platform","dm","other","unknown"]},
+        "status": {"enum":["self_reported","confirmed","uncertain"]},
+        "confirmation_source": {"enum":["user","receipt","pending"]},
+        "receipt_ref": {"anyOf":[{"type":"string","minLength":1,"pattern":"\\S"},{"type":"null"}]},
+        "resume_sha256": {"anyOf":[{"type":"string","pattern":"^[a-f0-9]{64}$"},{"type":"null"}]}
+      },
+      "allOf": [
+        {
+          "if": {"properties":{"status":{"const":"self_reported"}},"required":["status"]},
+          "then": {"properties":{"confirmation_source":{"const":"user"}},"required":["confirmation_source"]}
+        },
+        {
+          "if": {"properties":{"status":{"const":"confirmed"}},"required":["status"]},
+          "then": {
+            "properties": {
+              "confirmation_source": {"const":"receipt"},
+              "receipt_ref": {"type":"string","minLength":1,"pattern":"\\S"}
+            },
+            "required": ["confirmation_source","receipt_ref"]
+          }
+        },
+        {
+          "if": {"properties":{"status":{"const":"uncertain"}},"required":["status"]},
+          "then": {
+            "properties": {"confirmation_source":{"const":"pending"},"submitted_at":{"const":null}},
+            "required": ["confirmation_source","submitted_at"]
+          }
+        }
+      ]
+    },
+    "session": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "session_id",
+        "revision",
+        "job_id",
+        "application_id",
+        "submission_id",
+        "link_status",
+        "round",
+        "kind",
+        "scheduled_at",
+        "confirm_by",
+        "mode",
+        "location_ref",
+        "notification_ref",
+        "status",
+        "preparation_refs"
+      ],
+      "properties": {
+        "session_id": {"type":"string","minLength":1,"pattern":"\\S"},
+        "revision": {"type":"integer","minimum":1},
+        "job_id": {"anyOf":[{"type":"string","minLength":1,"pattern":"\\S"},{"type":"null"}]},
+        "application_id": {"anyOf":[{"type":"string","minLength":1,"pattern":"\\S"},{"type":"null"}]},
+        "submission_id": {"anyOf":[{"type":"string","minLength":1,"pattern":"\\S"},{"type":"null"}]},
+        "link_status": {"enum":["matched","unmatched","ambiguous"]},
+        "round": {"anyOf":[{"type":"string","minLength":1,"pattern":"\\S"},{"type":"null"}]},
+        "kind": {"enum":["test","assessment","interview","other"]},
+        "scheduled_at": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time",
+                  "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})$"
+                },
+                {"type":"string","format":"date","pattern":"^\\d{4}-\\d{2}-\\d{2}$"}
+              ]
+            },
+            {"type":"null"}
+          ]
+        },
+        "confirm_by": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time",
+                  "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})$"
+                },
+                {"type":"string","format":"date","pattern":"^\\d{4}-\\d{2}-\\d{2}$"}
+              ]
+            },
+            {"type":"null"}
+          ]
+        },
+        "mode": {"enum":["online","onsite","unknown","hybrid"]},
+        "location_ref": {"anyOf":[{"type":"string","minLength":1,"pattern":"\\S"},{"type":"null"}]},
+        "notification_ref": {"type":"string","minLength":1,"pattern":"\\S"},
+        "status": {"enum":["pending","attending","declined","cancelled","completed","unknown"]},
+        "preparation_refs": {"type":"array","items":{"type":"string","minLength":1,"pattern":"\\S"},"minItems":0}
+      },
+      "allOf": [
+        {
+          "if": {"properties":{"link_status":{"const":"matched"}},"required":["link_status"]},
+          "then": {
+            "properties": {
+              "application_id": {"type":"string","minLength":1,"pattern":"\\S"},
+              "job_id": {"type":"string","minLength":1,"pattern":"\\S"}
+            },
+            "required": ["application_id","job_id"]
+          }
+        },
+        {
+          "if": {"properties":{"link_status":{"enum":["ambiguous","unmatched"]}},"required":["link_status"]},
+          "then": {
+            "properties": {"application_id":{"const":null},"submission_id":{"const":null}},
+            "required": ["application_id","submission_id"]
+          }
+        }
+      ]
+    }
+  },
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema_version","request_id","recorded_at","action","job","application"],
+      "properties": {
+        "schema_version": {"const":"1.0"},
+        "request_id": {"type":"string","pattern":"^[a-f0-9]{32}$"},
+        "recorded_at": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})$"
+        },
+        "action": {"const":"review_update"},
+        "job": {"$ref":"#/$defs/job"},
+        "application": {"$ref":"#/$defs/application"}
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "request_id",
+        "recorded_at",
+        "action",
+        "trigger",
+        "job",
+        "application",
+        "requested_outputs",
+        "instructions_ref"
+      ],
+      "properties": {
+        "schema_version": {"const":"1.0"},
+        "request_id": {"type":"string","pattern":"^[a-f0-9]{32}$"},
+        "recorded_at": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})$"
+        },
+        "action": {"const":"prepare_materials"},
+        "trigger": {"enum":["user_handoff","user_direct"]},
+        "job": {"$ref":"#/$defs/job"},
+        "application": {"$ref":"#/$defs/application"},
+        "requested_outputs": {
+          "type": "array",
+          "items": {"enum":["resume","form","mail_text","dm_text","additional_files"]},
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "instructions_ref": {"anyOf":[{"type":"string","minLength":1,"pattern":"\\S"},{"type":"null"}]}
+      },
+      "allOf": [
+        {
+          "properties": {
+            "job": {
+              "properties": {
+                "availability": {"const":"open"},
+                "jd_version": {"type":"string","minLength":1,"pattern":"\\S"},
+                "verified_at": {
+                  "type": "string",
+                  "format": "date-time",
+                  "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})$"
+                }
+              }
+            },
+            "application": {
+              "properties": {
+                "material_request": {"const":"prepare"},
+                "review_status": {"enum":["待审核","拟投","需修改","需核实","未知"]},
+                "review_revision": {"type":"string","minLength":1,"pattern":"\\S"}
+              }
+            }
+          }
+        },
+        {
+          "if": {"properties":{"trigger":{"const":"user_handoff"}}},
+          "then": {"properties":{"application":{"properties":{"review_status":{"enum":["拟投","需修改","需核实"]}}}}}
+        }
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema_version","request_id","recorded_at","action","material"],
+      "properties": {
+        "schema_version": {"const":"1.0"},
+        "request_id": {"type":"string","pattern":"^[a-f0-9]{32}$"},
+        "recorded_at": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})$"
+        },
+        "action": {"const":"materials_result"},
+        "material": {"$ref":"#/$defs/material"}
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema_version","request_id","recorded_at","action","submission"],
+      "properties": {
+        "schema_version": {"const":"1.0"},
+        "request_id": {"type":"string","pattern":"^[a-f0-9]{32}$"},
+        "recorded_at": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})$"
+        },
+        "action": {"const":"record_submission"},
+        "submission": {"$ref":"#/$defs/submission"}
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema_version","request_id","recorded_at","action","session"],
+      "properties": {
+        "schema_version": {"const":"1.0"},
+        "request_id": {"type":"string","pattern":"^[a-f0-9]{32}$"},
+        "recorded_at": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})$"
+        },
+        "action": {"const":"session_update"},
+        "session": {"$ref":"#/$defs/session"}
+      }
+    }
+  ]
+}

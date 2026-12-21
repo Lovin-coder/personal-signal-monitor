@@ -22,7 +22,7 @@ function loadReview(id){
 }
 function saved(){
   $('stored').classList.toggle('alert',!storageOK);
-  $('stored').textContent=storageOK?'自动保存在本浏览器 · 建议导出备份':'浏览器存储异常，请先导出再关闭';
+  $('stored').textContent=storageOK?'浏览器副本已保存':'浏览器存储异常，请先导出再关闭';
 }
 function changeReview(patch){
   const data={...get(current.idx),...patch};
@@ -36,8 +36,8 @@ function changeReview(patch){
 function summary(){
   return ['岗位审核清单 · 仅供本人核对',...reviews.map(r=>{
     const application=!closed(r)&&r.extra.entry?[entryTitle(r),r.extra.entry,r.extra.method]:
-      [closed(r)?'历史来源':'入口待核',entryEvidence(r)?.url||r.locator,r.extra.verify];
-    return [r.idx,r.name,r.batch,get(r.idx).state,get(r.idx).txt,r.due||'截止待核',
+      [closed(r)?'历史来源':'入口待核',entryEvidence(r)?.url||r.url||r.locator,r.extra.verify];
+    return [r.idx,r.name,r.batch,get(r.idx).state,get(r.idx).txt,get(r.idx).materials,r.due||'截止待核',
       ...application].filter(Boolean).join('　');
   })].join('\n');
 }
@@ -54,8 +54,9 @@ function entryTitle(row){
 }
 function entryEvidence(row){
   if(row.extra.entry_source)return {url:row.extra.entry_source,label:'查看渠道依据'};
-  if(!row.url||(!row.official&&row.extra.entry_kind))return null;
-  return {url:row.url,label:row.official?'查看一手来源':'查看待核线索'};
+  if(row.extra.official_reference)return {url:row.extra.official_reference,label:closed(row)?'查看历史公告':'核对官方渠道'};
+  if(!row.url||!row.official)return null;
+  return {url:row.url,label:'查看一手来源'};
 }
 const stamp=t=>t?t.slice(0,16).replace('T',' '):'';
 const priority=r=>r.extra.priority||r.summary?.match(/^P[012]/)?.[0]||'';
@@ -76,7 +77,7 @@ function jobLocation(r){
 }
 const closed=r=>r.revision==='recruitment_closed'||(r.due&&Date.parse(r.due)<=Date.now());
 const soon=r=>!closed(r)&&r.due&&Date.parse(r.due)-Date.now()<=7*86400000;
-const applied=r=>['已投','跟进中'].includes(get(r.idx).state);
+const applied=r=>!!sentLog[r.idx]||['已投','跟进中'].includes(get(r.idx).state);
 const archived=r=>closed(r)||['不投','已结束'].includes(get(r.idx).state);
 const pending=r=>!archived(r)&&!applied(r);
 const version=r=>JSON.stringify([r.fp,r.extra]);
@@ -93,7 +94,8 @@ const groups={
 function deadline(r){
   if(r.revision==='recruitment_closed')return '已停止招募';
   if(!r.due)return '截止待核';
-  return (closed(r)?'已过期 · ':'截止 ')+stamp(r.due);
+  const shown=r.due.endsWith('T23:59:59+08:00')?r.due.slice(0,10):stamp(r.due);
+  return (closed(r)?'已过期 · ':'截止 ')+shown;
 }
 function drawList(keep=false){
   const q=$('query').value.toLowerCase().trim().split(/\s+/);
@@ -131,7 +133,7 @@ function drawList(keep=false){
     const button=make('button','');
     button.setAttribute('aria-current',current===r);
     const head=make('div','','row'), identity=make('div','','job-list-identity'), foot=make('div','','row');
-    head.append(make('span',[r.idx,...r.tasks,priority(r)].filter(Boolean).join(' · ')),badge(get(r.idx).state,'good'));
+    head.append(make('span',[r.idx,...r.tasks,priority(r)].filter(Boolean).join(' · ')),badge(sentLog[r.idx]?'已发送':get(r.idx).state,'good'));
     identity.append(make('span',r.org||'单位待核','job-unit'),make('span',jobLocation(r),'job-place'));
     if(jobCode(r))identity.append(make('span','岗位号 '+jobCode(r),'job-code'));
     foot.append(make('span',deadline(r),soon(r)?'badge warn':''),make('span',updated(r)?'审核后有更新':r.official?'一手来源':'待核实'));
@@ -154,10 +156,10 @@ function drawList(keep=false){
 function paintChoice(){
   for(const b of $('states').children)b.setAttribute('aria-pressed',b.dataset.state===get(current.idx).state);
 }
-function link(text,url,primary=false){
+function link(text,url,primary=false,container=$('links')){
   const a=make('a',text+' ↗','link'+(primary?' primary':''));
   a.href=url;a.target='_blank';a.rel='noopener noreferrer';
-  $('links').append(a);
+  container.append(a);
 }
 function factList(rows,layout='fact-list'){
   const facts=make('dl','',layout);
@@ -193,7 +195,8 @@ function showJobFacts(r){
   factSection('资格与考核',[
     ['学历学位',d.degree],['专业要求',d.major],['届别与证书',d.graduation],
     [d.degree||d.major||d.graduation||d.assessment?'其他条件':'资格与考核',d.requirements||x.conditions],
-    ['考核安排',d.assessment]
+    ['考核安排',d.assessment],['往届笔试',d.exam_reports],['备考建议',d.practice],
+    ['公示样本',d.competition],['限报规则',d.choice_limit]
   ]);
   $('applicationFacts').append(factList([
     ['报名时间',d.application_period|| (r.due?deadline(r)+'（北京时间）':'')],
@@ -204,6 +207,11 @@ function showJobFacts(r){
     ['采集时的标题',r.title],['发布日期',r.published?.slice(0,10)||'未标注'],
     ['首次收录',stamp(r.seen)],['证据更新',r.seen!==r.updated?stamp(r.updated):'']
   ]));
+  if(d.history_notice)link('往届招聘通知',d.history_notice,false,$('sourceFacts'));
+  if(d.history_report)link('往届个人经历',d.history_report,false,$('sourceFacts'));
+  if(d.history_context)link('九院其他面经（所别未明）',d.history_context,false,$('sourceFacts'));
+  if(d.results_url)link('测试成绩公示',d.results_url,false,$('sourceFacts'));
+  if(d.offer_url)link('拟录用公示',d.offer_url,false,$('sourceFacts'));
 }
 function detail(){
   const r=current;
@@ -224,9 +232,14 @@ function detail(){
   const entry=r.extra.entry;
   const action=entry&&!closed(r);
   if(action)link(entryTitle(r),entry,true);
+  if(guides[r.idx])link(guides[r.idx].label,encodeURIComponent(guides[r.idx].file)+'#'+r.idx);
+  showMailActions(r);
   const evidence=entryEvidence(r);
   if(evidence&&(!action||evidence.url!==entry)){
-    link(evidence.label+' · '+new URL(evidence.url).hostname,evidence.url,!action);
+    link(evidence.label+' · '+new URL(evidence.url).hostname,evidence.url);
+  }
+  if(r.url&&r.url!==evidence?.url&&(!action||r.url!==entry)){
+    link(r.official?'原始证据':'转载线索 · 仅供溯源',r.url,false,$('sourceFacts'));
   }
   $('hint').textContent=closed(r)?'已过记录期限或停止招募，仍可记录投后跟进。':
     entry?'提交前请核实批次、岗位、限报数量与受理状态。':'入口待核。请从可追溯的来源确认办理方式和受理状态。';
@@ -234,7 +247,7 @@ function detail(){
   if(!sameRecord||memo.value!==text)memo.value=text;
   if(sameRecord)restoreReviewEditorViewport(memo,position);
   else{memo.setSelectionRange(0,0);memo.scrollTop=memo.scrollLeft=0}
-  paintChoice();saved();
+  paintChoice();saved();showMaterials(r);
 }
 function refresh(){current=null;drawList();$('list').scrollTop=0;detail()}
 function step(n){
@@ -261,12 +274,3 @@ $('reset').onclick=()=>{
   $('sort').value='recent';active='当前机会';refresh();
 };
 $('caption').textContent='本机公开岗位 · 北京时间 · '+reviews.length+' 个岗位 · 刷新页面查看新收录';
-const transferChanged=mountReviewTransfer({label:'岗位投递',format:'job-review/1',anchor:'tabs'});
-window.addEventListener('storage',e=>{
-  if(!e.key?.startsWith(key+'-JOB'))return;
-  const id=e.key.slice(key.length+1);
-  loadReview(id);drawList(true);detail();
-  transferChanged();
-});
-window.addEventListener('focus',()=>{drawList(true);detail()});
-refresh();

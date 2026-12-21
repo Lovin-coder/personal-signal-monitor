@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from psm import knowledge, signals, winter_review as winter
+from psm.review_config import load_bindings
 
 
 class LocalBindingTests(unittest.TestCase):
@@ -25,6 +26,25 @@ class LocalBindingTests(unittest.TestCase):
             self.config.write_text("{", encoding="utf8")
             with self.assertRaises(ValueError):
                 knowledge.read_config()
+
+    def test_review_example_and_local_roots(self):
+        root = self.config.parent
+        config = root / "config"
+        config.mkdir()
+        settings = dict(winter_batch="synthetic", phd_version="sample",
+                        materials_dir="runtime/materials", resumes_dir="runtime/resumes")
+        (config / "review.example.json").write_text(json.dumps(settings), encoding="utf8")
+        self.assertEqual(load_bindings(root)["materials_dir"], (root/"runtime/materials").resolve())
+        local = config / "local.review.json"
+        other = root / "examples with spaces"
+        settings.update(winter_batch="local-only", resumes_dir=str(other))
+        local.write_text(json.dumps(settings), encoding="utf8")
+        self.assertEqual(load_bindings(root)["winter_batch"], "local-only")
+        self.assertEqual(load_bindings(root)["resumes_dir"], other.resolve())
+        for bad in ("", ".", root.anchor):
+            local.write_text(json.dumps(dict(settings, materials_dir=bad)), encoding="utf8")
+            with self.assertRaises(ValueError):
+                load_bindings(root)
 
     def test_review_requires_explicit_settings(self):
         with patch.object(winter, "CONFIG", self.config), \

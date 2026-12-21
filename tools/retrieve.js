@@ -1,7 +1,10 @@
 (// Load as a function in Codex Code Mode. Each instance lasts for one exec cell.
 // Only sanitized public fields cross the RPC boundary; ephemeral handles stay here.
-(task, io = tools, announcementGap = '') => {
+(task, io = tools, announcementGap = '', localRpc = null, contactHost = null) => {
   const handles = new Map();
+  const authors = new Map();
+  const xhsNames = {A:'mcp__xiaohongshu__', B:'mcp__xiaohongshu_b__'};
+  const localAvailability = new Map();
   const utf8 = s => encodeURIComponent(s).replace(/%([a-f\d]{2})/gi, (_,v)=>String.fromCharCode(parseInt(v,16)));
   const b64 = bytes => {
     const map='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
@@ -15,10 +18,47 @@
   async function rpc(req) {
     const bytes=utf8(JSON.stringify(req));
     if(bytes.length>18000)throw Error("PSM input too large");
+    if(localRpc)return localRpc(req);
     const cmd="$OutputEncoding=[Text.UTF8Encoding]::new($false);[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('"+b64(bytes)+"')) | python -B -X utf8 personal-signal-monitor/run_psm.py retrieval rpc";
     const r=await io.exec_command({cmd,max_output_tokens:30000,yield_time_ms:30000});
-    if(r.exit_code!==0)throw Error("PSM gate unavailable. Stop MCP requests and report the gap.");
-    return JSON.parse(r.output);
+    let result;
+    try { result=JSON.parse(r.output); } catch { /* Never echo process output. */ }
+    if(r.exit_code===0 && result!=null)return result;
+    if(result?.error==='RouteRejected' && req.op==='begin'){
+      if(result.reason==='provider_disabled')return {status:'skipped',reason:'provider_disabled'};
+      if(result.reason==='unknown_task')throw Error("PSM 未知任务，请核对任务名。");
+      if(result.reason==='unknown_tool')throw Error("PSM 未知服务或工具，请核对调用名称。");
+    }
+    if(['ValueError','KeyError','TypeError','OverflowError','JSONDecodeError'].includes(result?.error))
+      throw Error("PSM 请求校验失败，请检查参数和调用状态。");
+    throw Error("PSM gate unavailable. Stop MCP requests and report the gap.");
+  }
+  // Registered local MCPs can be discovered on a new desktop session. An
+  // already-open chat may have a stale tool inventory, so invoke the very
+  // same stdio server via its local MCP client, still after obtaining a ticket.
+  const connectorPython="$psmSearchPython=Join-Path $env:LOCALAPPDATA 'CodexResearchMCP/venv/Scripts/python.exe';";
+  async function localAvailable(provider) {
+    if(localAvailability.has(provider))return localAvailability.get(provider);
+    let available=false;
+    try{
+      const r=await io.exec_command({cmd:connectorPython+"& $psmSearchPython -B -I -X utf8 personal-signal-monitor/tools/search_mcp_call.py --available "+provider,max_output_tokens:200});
+      available=r.exit_code===0&&JSON.parse(r.output).available===true;
+    }catch{}
+    localAvailability.set(provider,available);
+    return available;
+  }
+  async function localCall(provider,tool,args){
+    const bytes=utf8(JSON.stringify({provider,tool,args}));
+    if(bytes.length>18000)throw Error('PSM input too large');
+    const cmd=connectorPython+"$OutputEncoding=[Text.UTF8Encoding]::new($false);[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('"+b64(bytes)+"')) | & $psmSearchPython -B -I -X utf8 personal-signal-monitor/tools/search_mcp_call.py";
+    let r=await io.exec_command({cmd,max_output_tokens:30000,yield_time_ms:30000});
+    let output=r.output||'';
+    while(Number.isInteger(r.session_id)){
+      r=await io.write_stdin({session_id:r.session_id,chars:'',yield_time_ms:20000,max_output_tokens:30000});
+      output+=r.output||'';
+    }
+    if(r.exit_code!==0)throw Error('Registered search MCP failed');
+    return JSON.parse(output);
   }
   const scrub = (s,n=520)=>String(s??'').replace(/https?:\/\/\S+/gi,'[链接]')
     .replace(/(?:xsec[_-]?token|cookie|bearer|api[_-]?key|authorization|signature|secret|password).*/gi,'[略]')
@@ -93,6 +133,7 @@
       id:typeof id==='string'||Number.isSafeInteger(id)?String(id):'',
       title:first(x.title),url:first(x.url,x.link),
       summary:first(x.summary,x.contenttext,x.snippet,x.description,x.content,x.markdown),
+      summary_truncated:x.livetruncated===true||x.summarytruncated===true,
       published_at:stamp(x.publishedat,x.publishtime,x.publishedtime,x.publishdate),
       created_at:stamp(x.createtime,x.createdat),edited_at:stamp(x.edittime,x.editedat,x.updatetime,x.updatedat),
       date:stamp(x.date)
@@ -111,7 +152,7 @@
         if(data.searchRows && sub==='items'){
           Object.assign(a,{published_at:x.published_at,created_at:x.created_at,edited_at:x.edited_at,
             date:x.date,date_kind:x.date!==undefined?'unspecified':undefined});
-          if(scrub(x.summary,521).length>520)a.summary_truncated=true;
+          if(x.summary_truncated||scrub(x.summary,521).length>520)a.summary_truncated=true;
           // Share the existing RPC budget across results, including long CJK excerpts.
           const share=Math.floor(remaining/(rows.length-index));
           if(a.summary && utf8(JSON.stringify(a)).length+2>share){
@@ -146,13 +187,13 @@
   // Only inspect the outer error envelope. Never derive codes from article text.
   const errorKinds=new Map();
   for(const [kind,codes] of Object.entries({
-    error:'InvalidParameter InvalidParameter.DataInspection InvalidApiKey InvalidAccessKeyId.NotFound AccessDenied Forbidden NotFound ServiceUnavailable InternalError InternalServerError BadRequest DataInspectionFailed UnsupportedOperation ModelNotFound',
+    error:'InvalidParameter InvalidParameter.DataInspection InvalidApiKey InvalidAccessKeyId.NotFound AccessDenied Forbidden NotFound ServiceUnavailable InternalError InternalServerError BadRequest DataInspectionFailed UnsupportedOperation ModelNotFound NO_AUTH INVALID_RESPONSE INVALID_RESERVATION TAVILY_USAGE_UNAVAILABLE',
     timeout:'408 504 RequestTimeout Timeout GatewayTimeout',
-    restricted:'429 30001 Throttling Throttling.RateQuota Throttling.RateLimit Throttling.AllocationQuota LimitExceeded TooManyRequests RateLimitExceeded',
-    quota:'Arrearage InsufficientBalance QuotaExceeded FreeTierOnly AllocationQuota.FreeTierOnly AllocationQuotaExceeded Throttling.RejectInArrearage'
+    restricted:'429 30001 Throttling Throttling.RateQuota Throttling.RateLimit Throttling.AllocationQuota LimitExceeded TooManyRequests RateLimitExceeded RATE_LIMIT_SEARCH_QPS',
+    quota:'402 432 433 Arrearage InsufficientBalance QuotaExceeded FreeTierOnly AllocationQuota.FreeTierOnly AllocationQuotaExceeded Throttling.RejectInArrearage QUOTA_USER_DAILY_FREE BILLING_INSUFFICIENT_BALANCE TAVILY_FREE_LIMIT'
   }))for(const code of codes.split(' '))errorKinds.set(code,kind);
   function providerError(p,r){
-    if(p!=='zhihu'&&p!=='bailian')return null;
+    if(!['zhihu','bailian','baidu','tavily'].includes(p))return null;
     const first=typeof r==='string'?r:r?.content?.find(c=>typeof c.text==='string')?.text;
     const d=r?.structuredContent?.structuredContent??r?.structuredContent??parse(first);
     const value=d?.error_code??d?.errorCode??d?.ErrorCode??d?.error?.code??d?.error?.Code??d?.code??d?.Code??
@@ -164,7 +205,7 @@
       d.error_kind : errorKinds.get(code)||failure(d?.error?.message||d?.message||d?.Message||first||'');
     return {status,error_code:code};
   }
-  function decode(p,t,args,r){
+  function decode(p,t,args,r,newHandles){
     const str=typeof r==='string'?r:(r?.content||[]).filter(a=>typeof a.text==='string').map(a=>a.text).join('\n');
     const d=r?.structuredContent?.structuredContent??r?.structuredContent??parse(str);
     const data=d?.data??d?.Data??d;
@@ -172,12 +213,15 @@
     if(r?.isError||d?.isError||d?.success===false||d?.error||(!d&&/^(?:错误|Error|Internal Error|失败|❌|访问受限|安全验证|需要验证|请先登录|验证码|触发风控|登录失效|操作频繁|登录状态异常|未登录|已退出登录|登录已过期|登录过期)/i.test(str.trim())))
       return {status:failure(msg)};
     if(p==='xhs'){
-      if(t==='search_feeds'&&Array.isArray(data?.feeds)){
+      if((t==='search_feeds'||t==='user_profile')&&Array.isArray(data?.feeds)){
         if(!data.feeds.length&&failure(msg)!=='error')return {status:failure(msg)};
         const items=[];
         for(const x of data.feeds){
           if(!x.noteCard?.user||!/^[0-9a-f]{24}$/i.test(x.id))continue;
-          if(x.xsecToken)handles.set(x.id,x.xsecToken);
+          const user=x.noteCard.user;
+          if(t==='search_feeds' && x.xsecToken)
+            newHandles.set(x.id,{token:x.xsecToken,userId:user.userId||user.user_id,
+                                 profileToken:user.xsecToken||x.xsecToken});
           items.push({id:x.id,title:x.noteCard.displayTitle,author:x.noteCard.user.nickname,
             url:'https://www.xiaohongshu.com/explore/'+x.id,comment_count:parseInt(x.noteCard.interactInfo?.commentCount,10)});
         }
@@ -203,7 +247,7 @@
       if(t==='check_login_status')return {status:/已登录|已登陆|logged in/i.test(str)&&!/未登录|not logged/i.test(str)?'success':failure(str)};
       return {status:failure(msg)};
     }
-    if(t.endsWith('connection_status')||t==='firecrawl_credit_usage'){
+    if(t.endsWith('connection_status')||t==='firecrawl_credit_usage'||t==='tavily_usage'){
       if(failure(msg)!=='error')return {status:failure(msg)};
       return {status:(str||d)?'success':'error'};
     }
@@ -216,12 +260,12 @@
       }).filter(Boolean);
       return items.length?{status:'success',items,partial:items.length<chunks.length}:{status:'error'};
     }
-    if(p==='zhihu'||p==='bailian'){
+    if(['zhihu','bailian','baidu','tavily'].includes(p)){
       const rows=Array.isArray(data)?data:[data?.items,data?.Items,data?.pages,data?.Pages,
         data?.results,data?.web,data?.documents].find(Array.isArray);
       if(rows){
         const items=rows.filter(x=>x&&typeof x==='object'&&!Array.isArray(x)).map(searchRow);
-        const partial=items.length!==rows.length||[data.has_more,data.hasMore,data.HasMore].includes(true);
+        const partial=items.length!==rows.length||[data.has_more,data.hasMore,data.HasMore,data.partial].includes(true);
         return {status:partial?'partial':'success',partial,items,searchRows:true};
       }
     }
@@ -242,7 +286,10 @@
     return {};
   }
   async function call(provider,tool,args={},options={}){
-    const prefixes={xhs:'mcp__xiaohongshu__',zhihu:'mcp__zhihu__',bailian:'mcp__bailian_websearch__',firecrawl:'mcp__codex_apps__firecrawl_'};
+    // Keep outbound text out of the generic read RPC, including its shell input.
+    if(provider==='xhs' && !['search_feeds','get_feed_detail','user_profile','check_login_status'].includes(tool))
+      return {status:'skipped',reason:'not_public_read'};
+    const prefixes={xhs:'mcp__xiaohongshu__',zhihu:'mcp__zhihu__',bailian:'mcp__bailian_websearch__',firecrawl:'mcp__codex_apps__firecrawl_',baidu:'mcp__baidu_search__',tavily:'mcp__tavily__'};
     const params={...args};
     delete params.conversationId;
     if(params.xsec_token||params.xsecToken)throw Error("Use detail(id), never pass a token.");
@@ -254,30 +301,74 @@
       params.load_all_comments=!!args.load_all_comments;
       if(!params.load_all_comments){delete params.limit;delete params.click_more_replies;delete params.reply_limit;delete params.scroll_speed}
     }
-    const canRead=tool!=='get_feed_detail'||handles.has(args.feed_id);
-    const fn=provider==='web'?io.web__run:io[prefixes[provider]+tool];
-    const missing=typeof fn!=='function';
-    const ticket=await rpc({op:'begin',task,provider,tool,params,announcement_gap:announcementGap,
+    const xhs=provider==='xhs';
+    const profile=xhs&&tool==='user_profile';
+    const handle=profile?authors.get(args.user_id):xhs&&tool==='get_feed_detail'?handles.get(args.feed_id):null;
+    const canRead=(!profile&&tool!=='get_feed_detail')||!!handle;
+    const available=xhs?Object.keys(xhsNames).filter(k=>typeof io[xhsNames[k]+tool]==='function'):undefined;
+    let fn=provider==='web'?io.web__run:io[prefixes[provider]+tool];
+    if(typeof fn!=='function'&&!options.cacheOnly&&['baidu','tavily'].includes(provider)&&await localAvailable(provider))
+      fn=args=>localCall(provider,tool,args);
+    const missing=xhs?!available.length:typeof fn!=='function';
+    const scope=provider==='baidu'&&tool==='baidu_web_fetch'?'baidu_fetch':provider;
+    const ticket=await rpc({op:'begin',task,provider:scope,tool,params,announcement_gap:announcementGap,
+      ...(xhs?{xhs_instances:available,search_id:handle?.searchId,retry_of:options.retryOf,
+        cache_cause:options.cacheOnly?'cache_only':missing?'tool_unavailable':!canRead?'needs_live_search':undefined}:{}),
       tool_missing:missing&&!options.cacheOnly,cache_only:missing||!canRead||!!options.cacheOnly});
     if(ticket.status!=='running'){
       if(ticket.reason==='cache_only')ticket.reason=missing?'tool_unavailable':!canRead?'needs_live_search':'cache_only';
       return ticket;
     }
+    const newHandles=new Map();
     let r,info;
     try {
-      r=await fn(tool==='get_feed_detail'?{...args,xsec_token:handles.get(args.feed_id)}:args);
-      info=providerError(provider,r)||decode(provider,tool,args,r);
+      if(xhs){
+        fn=io[xhsNames[ticket.instance]+tool];
+        if(!fn || (handle && handle.instance!==ticket.instance))throw Error('XHS route mismatch');
+      }
+      const actual=profile?{user_id:args.user_id,tab:'note',xsec_token:handle.profileToken}:
+        handle?{...args,xsec_token:handle.token}:
+        ['baidu','tavily'].includes(provider)?{...args,psm_call_id:ticket.id}:args;
+      r=await fn(actual);
+      info=providerError(provider,r)||decode(provider,tool,args,r,newHandles);
     }catch(e){
       const code=e?.error_code??e?.error?.code??e?.status??e?.response?.status??e?.code;
       info=providerError(provider,{isError:true,structuredContent:{code,message:e?.message}})||
         {status:failure(e?.message||'')};
+      if(xhs && e?.outcomeUnknown)info={status:'unknown'};
+      else if(xhs && info.status==='error' && (e?.cause?.code==='ECONNREFUSED'||code==='ECONNREFUSED'))
+        info.error_code='CONNECT_FAILED';
     }
     const cost=usage(r);
     const result=await rpc({op:'end',id:ticket.id,status:info.status,error_code:info.error_code,
       payload:project(info),note_meta:info.note_meta,...cost});
     // Never serialize raw responses or the note handles into history or cache.
-    if(provider!=='xhs'&&options.onLive&&['success','partial'].includes(result.status))options.onLive(r);
-    return {...result,...cost};
+    if(!xhs&&options.onLive&&['success','partial'].includes(result.status))options.onLive(r);
+    if(!xhs)return {...result,...cost};
+    const routed={...result,preferred:ticket.preferred,route:ticket.route};
+    if(['success','partial'].includes(result.status)){
+      for(const [id,info] of newHandles){
+        const live={...info,instance:ticket.instance,searchId:ticket.id,query:params};
+        handles.set(id,live);
+        if(/^[0-9a-f]{24}$/i.test(info.userId||''))authors.set(info.userId,live);
+      }
+      if(handle && tool==='get_feed_detail')
+        handle.comments=new Set(result.payload?.comments?.map(c=>c.id)||[]);
+    }
+    const other=ticket.instance==='A'?'B':'A';
+    if((result.status!=='timeout'&&result.error_code!=='CONNECT_FAILED')||
+       options.noRetry||options.retryOf||ticket.instance!==ticket.preferred||
+       !available.includes(other)||!['search_feeds','get_feed_detail'].includes(tool))return routed;
+    // A second *admitted* search. Never move a search credential between sessions.
+    if(handle && typeof io[xhsNames[other]+'search_feeds']!=='function')return routed;
+    const handoff=await call('xhs','search_feeds',handle?handle.query:params,{retryOf:ticket.id});
+    const previous={id:ticket.id,instance:ticket.instance,status:result.status};
+    if(!handle)return {...handoff,previous};
+    const next=handles.get(args.feed_id);
+    if(next?.instance!==other||next.searchId!==handoff.id)
+      return {...routed,relocation:{id:handoff.id,instance:handoff.instance,status:handoff.status},needs_review:true};
+    const detail=await call('xhs',tool,args,{noRetry:true});
+    return {...detail,previous,relocated_by:handoff.id};
   }
   async function search(keyword, filters={}, fallbackQuery=''){
     const first=await call('xhs','search_feeds',{keyword,filters});
@@ -290,7 +381,85 @@
   const detail=(feed_id,deep=false)=>call('xhs','get_feed_detail',deep?
     {feed_id,load_all_comments:true,limit:20,click_more_replies:true,reply_limit:8,scroll_speed:'normal'}:
     {feed_id,load_all_comments:false});
+  // Old chats may see just A. Run the entire read in one local process so that
+  // credentials never travel through shell input, stdout or across instances.
+  async function xhsBatch(keyword,{filters={},details=[],deep=false,profile=false}={}){
+    if(typeof keyword!=='string'||!keyword.trim()||!Array.isArray(details)||
+       details.some(x=>!(Number.isInteger(x)&&x>=0)&&!(typeof x==='string'&&/^[a-f0-9]{24}$/i.test(x))))
+      throw Error('Invalid public query');
+    const json=JSON.stringify({task,op:'search',announcement_gap:announcementGap,keyword,filters,details,deep,profile});
+    const bytes=utf8(json);
+    if(bytes.length>12000||/xsec[_-]?token|cookie|authorization|api[_-]?key|password|bearer /i.test(json))
+      throw Error('Only public search data is accepted');
+    const cmd="$OutputEncoding=[Text.UTF8Encoding]::new($false);[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('"+b64(bytes)+"')) | node personal-signal-monitor/tools/xhs_session.cjs";
+    let r=await io.exec_command({cmd,max_output_tokens:120000,yield_time_ms:30000});
+    let output=r.output||'';
+    while(Number.isInteger(r.session_id)){
+      r=await io.write_stdin({session_id:r.session_id,chars:'',yield_time_ms:20000,max_output_tokens:120000});
+      output+=r.output||'';
+    }
+    if(r.exit_code!==0)throw Error('PSM XHS session unavailable');
+    return JSON.parse(output);
+  }
   const plan=(candidates=[])=>rpc({op:'watch_plan',task,candidates:[...new Set(candidates)]});
   const watch=(note,priority,reason,depth)=>rpc({op:'watch_set',task,note,priority,reason,depth});
-  return {call,search,detail,plan,watch,credit:(id,event)=>rpc({op:'credit',task,id,event}),status:()=>rpc({op:'status'})};
+  const gaps=()=>rpc({op:'xhs_pending',task,announcement_gap:announcementGap});
+  async function profile(feedId){
+    const user=handles.get(feedId)?.userId;
+    if(!authors.has(user))return {status:'blocked',reason:'needs_live_search'};
+    return call('xhs','user_profile',{user_id:user,tab:'note'});
+  }
+  const policy=()=>rpc({op:'policy',task});
+
+  // This boundary is for a trusted interactive host. No query result, raw RPC
+  // argument or boolean passed to call() grants authority to contact a person.
+  async function prepareContact({action,feed_id,comment_id='',content}){
+    const p=await policy();
+    if(p.mode!=='manual'||!p.review_actions)return {status:'skipped',reason:'action_disabled'};
+    if(!['comment','reply','dm'].includes(action)||typeof content!=='string'||!content.trim()||
+       typeof comment_id!=='string'||(action==='reply')!==!!comment_id)
+      throw Error('请核对互动类型、内容和目标评论');
+    const h=handles.get(feed_id);
+    if(!h||h.instance!==p.xhs_primary)return {status:'blocked',reason:'needs_primary_search'};
+    if(action==='reply'&&!h.comments?.has(comment_id))return {status:'blocked',reason:'unverified_comment'};
+    if(action==='dm'&&!authors.has(h.userId))return {status:'blocked',reason:'unverified_recipient'};
+    const draft=Object.freeze({task,instance:h.instance,action,feed_id,comment_id,
+      recipient:action==='dm'?h.userId:'',content});
+    return {status:'review_required',draft,digest:sha256(JSON.stringify(draft))};
+  }
+
+  async function sendApproved(input){
+    const preview=await prepareContact(input);
+    if(preview.status!=='review_required')return preview;
+    const {draft,digest}=preview;
+    const {instance,action,feed_id,comment_id,content}=draft;
+    const h=handles.get(feed_id);
+    const fn=action==='dm'?contactHost?.sendPrivateMessage:
+      io[xhsNames[instance]+(action==='reply'?'reply_comment_in_feed':'post_comment_to_feed')];
+    if(typeof fn!=='function')return {status:'handoff_required',reason:'transport_unavailable'};
+    if(typeof contactHost?.approvalFor!=='function')return {status:'review_required'};
+    const decision=await contactHost.approvalFor(draft,digest);
+    if(decision?.digest!==digest||decision.approved!==true||typeof decision.id!=='string'||
+       !decision.id.trim()||!(decision.expiresAt>Date.now())||!Number.isSafeInteger(decision.expiresAt))
+      return {status:'blocked',reason:'approval_required'};
+    const approval=sha256(decision.id.trim());
+    const ticket=await rpc({op:'contact_begin',task,instance,action,approval,request_hash:digest});
+    if(ticket.status!=='running')return ticket;
+    let state='unknown';
+    try{
+      if(handles.get(feed_id)===h && decision.expiresAt>Date.now()){
+        const response=await fn(action==='dm'?{instance,recipient:draft.recipient,content}:
+          {feed_id,content,xsec_token:h.token,...(comment_id?{comment_id}:{})});
+        const msg=(response?.content||[]).map(x=>x.text||'').join(' ');
+        const result=response?.structuredContent??parse(msg);
+        const problem=failure(result?.message||msg);
+        if(['verification','restricted','login','quota'].includes(problem))state=problem;
+        else if(!response?.isError && !result?.error && result?.success===true)state='accepted';
+      }
+    }catch{ /* An interrupted write may have reached the recipient. Never retry. */ }
+    try{return await rpc({op:'contact_end',task,approval,state})}
+    catch{return {status:'unknown',reason:'receipt_unconfirmed'}}
+  }
+  return {call,search,detail,profile,policy,prepareContact,sendApproved,xhsBatch,plan,watch,gaps,
+    credit:(id,event)=>rpc({op:'credit',task,id,event}),status:()=>rpc({op:'status'})};
 })

@@ -15,7 +15,7 @@ else:
 
 
 DEFAULT_DB = Path(__file__).resolve().parents[1] / "runtime/retrieval.sqlite3"
-PROVIDERS = ("xhs", "zhihu", "bailian", "firecrawl", "web")
+PROVIDERS = ("xhs", "zhihu", "bailian", "baidu", "baidu_fetch", "firecrawl", "tavily", "web")
 SKIPS = ("cache", "blocked", "busy", "stale")
 FAILURES = ("error", "timeout", "verification", "login", "quota", "restricted")
 STATUSES = ("success", "partial", "running", "unknown", *FAILURES, *SKIPS)

@@ -1,0 +1,6 @@
+{
+  "winter_batch": "winter-review-example",
+  "phd_version": "phd-review-example",
+  "materials_dir": "runtime/materials",
+  "resumes_dir": "runtime/resumes"
+}

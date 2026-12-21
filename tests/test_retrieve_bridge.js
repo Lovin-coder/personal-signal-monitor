@@ -60,6 +60,13 @@ async function test(){
   const air = factory("hainan666",io);
   assert.equal((await air.search("示例",{},"后备")).reason,"announcement_gap_required");
   assert.equal((await factory("hainan666",io,"rules").search("成都 实习")).status,"cache");
+  io.mcp__zhihu__zhihu_search=async()=>packet({data:{items:[
+    {title:"模拟放票线索",url:"https://example.org/air"}
+  ]}});
+  const airZhihu=await air.call("zhihu","zhihu_search",{query:"海航模拟查询"});
+  assert.equal(airZhihu.status,"success");
+  assert.equal(airZhihu.payload.items[0].title,"模拟放票线索");
+  delete io.mcp__zhihu__zhihu_search;
   assert.equal(web,0);
   const fallback=await b.search('验证',{},'招聘公告');
   assert.equal(fallback.status,'verification');
@@ -100,6 +107,27 @@ async function test(){
   const expired = await a.call("bailian","bailian_web_search",{query:"示例"});
   assert.equal(expired.status,"login");
   assert.equal(expired.manual,true);
+  // Exercise real JS -> CLI routing with no network or persistent user data.
+  for(const task of ['public_search_manual','phd_admissions']){
+    const manual=factory(task,io);
+    const query={search_query:[{q:'公开公告 '+task}]};
+    assert.equal((await manual.call('web','search',query)).status,'success');
+    assert.equal((await manual.call('web','search',query)).status,'cache');
+    assert.equal((await manual.call('web','open',{open:[{ref_id:'https://example.org/'+task}]})).status,'success');
+    const result=await manual.search('另一个关键词',{},'公告补查 '+task);
+    assert.equal(result.status,'blocked');
+    assert.equal(result.fallback.status,'success');
+    assert.equal((await manual.policy()).xhs_primary,'B');
+    assert.equal((await manual.call('zhihu','zhihu_search',{query:'海航模拟查询'})).status,'cache');
+    assert.equal((await manual.call('bailian','bailian_web_search',{query:'示例'})).reason,'login');
+    assert.equal((await manual.call('firecrawl','firecrawl_scrape',{url:'https://example.org'})).status,'cache');
+    await assert.rejects(manual.call('web','no_such_tool'),/未知服务或工具/);
+    await assert.rejects(manual.call('web','open',{cookie:'private'}),/请求校验失败/);
+  }
+  assert.equal(web,7);
+  await assert.rejects(factory('unknown',io).call('web','search'),/未知任务/);
+  const offline=factory('public_search_manual',{exec_command:async()=>({exit_code:1,output:'private'})});
+  await assert.rejects(offline.status(),/gate unavailable/);
   console.log('PASS: search, shared cache, reply cursor, verification, alternate source, credits');
 }
 test().finally(()=>{

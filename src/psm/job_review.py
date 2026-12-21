@@ -11,6 +11,7 @@ import sys
 from tempfile import NamedTemporaryFile
 
 from . import signals
+from .job_mail import MATERIALS, prepare_packets
 from .signals import field, require
 from .winter_review import public_link
 
@@ -18,18 +19,20 @@ TASKS = {"sichuan_talent_introduction": "SC", "state_owned_recruitment": "SOE",
          "high_match_job_scan": "FIT"}
 PAGE = Path("runtime/岗位投递审核.html")
 START = '<script type="application/json" id="job-data">'
-FIELDS = {"entry", "entry_kind", "entry_source", "method", "fit", "conditions", "priority", "verify"}
+FIELDS = {"entry", "entry_kind", "entry_source", "official_reference",
+          "method", "fit", "conditions", "priority", "verify"}
 DETAIL_FIELDS = {
     "job_code", "employment", "headcount", "duties", "degree", "major", "graduation",
     "requirements", "assessment", "availability", "application_period", "materials",
-    "pay", "evidence",
+    "pay", "evidence", "history_notice", "history_report", "history_context",
+    "exam_reports", "practice", "competition", "choice_limit", "results_url", "offer_url",
 }
 
 
 def metadata(data):
     require(isinstance(data, dict) and data.keys() <= FIELDS, "岗位审核字段不支持")
     extra = {k: field(data, k) for k in sorted(data) if data[k]}
-    for name in ("entry", "entry_source"):
+    for name in ("entry", "entry_source", "official_reference"):
         if name in extra:
             extra[name] = public_link(extra[name])
             require(extra[name], "须提供公开的报名链接或办理依据")
@@ -47,7 +50,12 @@ def metadata(data):
 
 def detail_fields(data):
     require(isinstance(data, dict) and data.keys() <= DETAIL_FIELDS, "岗位详情字段不支持")
-    return {k: field(data, k) for k in sorted(data) if data[k]}
+    result = {k: field(data, k) for k in sorted(data) if data[k]}
+    for name in ("history_notice", "history_report", "history_context", "results_url", "offer_url"):
+        if name in result:
+            result[name] = public_link(result[name])
+            require(result[name], "往届来源须为公开链接")
+    return result
 
 
 def scan_details(scan):
@@ -142,10 +150,30 @@ def render_page(page, db_path, scan, check):
             and all(after.get(k, {}).get("key") == v["key"] for k, v in before.items()),
             "历史岗位缺失或编号冲突，未覆盖原页")
     data = json.dumps(jobs, ensure_ascii=False, sort_keys=True, separators=(",", ":")).replace("<", "\\u003c")
-    html = asset("jobs.html.in").replace("/*SCRIPTS*/", asset("handoff.js")+"\n"+asset("jobs.js"))
+    packets, issues = prepare_packets(page, jobs)
+    guides = {}
+    guide_path = page.with_name("岗位备考与材料索引.json")
+    if guide_path.is_file():
+        entries = json.loads(guide_path.read_text("utf-8-sig"))
+        for job in jobs:
+            item = entries.get(job["idx"])
+            if not item or item.get("fp") != job["fp"]:
+                continue
+            filename = item["file"]
+            if Path(filename).name != filename or not filename.endswith(".html"):
+                raise ValueError("本机材料说明须位于审核页同目录")
+            if page.with_name(filename).is_file():
+                guides[job["idx"]] = {"file": filename, "label": item["label"]}
+    private_data = json.dumps({"packets": packets, "issues": issues, "guides": guides,
+                               "materialsUri": MATERIALS.as_uri() + "/"}, ensure_ascii=False,
+                              sort_keys=True).replace("<", "\\u003c")
+    scripts = "\n".join(asset(name) for name in ("review-panel.js", "handoff.js", "jobs.js", "jobs-actions.js"))
+    html = (asset("jobs.html.in").replace("/*SCRIPTS*/", scripts)
+            .replace("<!--MAIL-DATA-->", '<script type="application/json" id="job-mail">'+private_data+'</script>'))
     new = (html.replace("<!--DATA-->", START+data+"</script>").rstrip()+"\n").encode("utf-8")
     now = signals.timestamp()
     result = dict(total=len(jobs), tasks=dict(Counter(t for r in jobs for t in r["tasks"])),
+                  mail_ready=len(packets), mail_needs_review=list(issues),
                   expired=sum(bool(r["due"] and r["due"] <= now) for r in jobs),
                   added=[k for k in after if k not in before],
                   updated=[k for k in after if k in before and after[k] != before[k]],
