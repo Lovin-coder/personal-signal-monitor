@@ -22,6 +22,16 @@ EVIDENCE_WEB = {"find": ("baidu", "baidu_web_search"), "open": ("baidu_fetch", "
                 "tavily": ("tavily", "tavily_search"), "extract": ("tavily", "tavily_extract")}
 EVIDENCE_OPS = {**EVIDENCE_WEB, "search": ("xhs", "search_feeds"), "detail": ("xhs", "get_feed_detail")}
 
+# Existing desktop capabilities only. No change to the provider registry or the SC trial.
+PERIODIC_TASKS = frozenset({"state_owned_recruitment", "high_match_job_scan",
+    "bank_and_cmb_internship", "winter_internship", "interview_inbox"})
+PERIODIC_SOURCES = {("web","search"):"search", ("web","open"):"web",
+                    ("firecrawl","firecrawl_search"):"search", ("firecrawl","firecrawl_scrape"):"web"}
+
+
+def periodic_source(task,provider,tool):
+    return PERIODIC_SOURCES.get((provider,tool)) if task in PERIODIC_TASKS and allowed(task,provider,tool) else None
+
 
 @dataclass(frozen=True)
 class Access:
@@ -113,6 +123,7 @@ def describe(task):
                 research=dict(mode=mode, entry="leased_runner" if mode=="batch" else "researchFor",
                               operations=[] if mode=="batch" else
                               [op for op,pair in EVIDENCE_OPS.items() if p.access.permits(*pair)]),
+                bound_sources=[list(pair) for pair in PERIODIC_SOURCES if periodic_source(task,*pair)],
                 tools={k: list(v) for k, v in READ_TOOLS.items() if k in p.access.providers},
                 xhs_gaps=sorted(p.access.xhs_gaps), review_actions=p.review_actions,
                 budget=dict(xhs_task_limit=p.budget.xhs_limit, xhs_shared_limit=XHS_SHARED_LIMIT,

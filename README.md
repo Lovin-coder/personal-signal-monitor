@@ -1,6 +1,8 @@
 # Personal Signal Monitor
 
-[调研接入与迁移计划](docs/调研接入与迁移计划.md)汇总分任务适配、离线验收和独立 Agent 的后续边界。参见[两层调度与任务生命周期](docs/调研接入与迁移计划.md#两层调度与任务生命周期)。公开版本包含批内规划器和合成测试，桌面执行绑定与真实工作流单独保管。公共取证入口已离线验证，未切换自动化。
+[调研接入与迁移计划](docs/调研接入与迁移计划.md)汇总任务适配、验收和独立 Agent 的后续边界。参见[两层调度与任务生命周期](docs/调研接入与迁移计划.md#两层调度与任务生命周期)。公开版本包含批内规划器、示例绑定和合成测试，真实工作流另行保管。
+
+六项周期业务已在本机接入试运行，各项通过后长期使用新版。参见[接入状态与回退](docs/周期任务接入与隔离联验.md)、[四川五轮离线示例](examples/sc_trial/README.md)、[L5 合成联验](docs/周期任务接入与隔离联验.md#l51-状态接口与-l5-盲测)及[六项只读导出](docs/六项公开状态只读导出.md)。克隆仓库不会注册定时任务，也不会启用后台巡检、模型调用或自动恢复。
 
 PSM 是一套在本机运行的个人信息监测工具。它把多项任务的公开检索放在同一套调度规则下，保留来源、变化和提醒记录，供人判断下一步行动。
 
@@ -83,6 +85,10 @@ node tests/test_audit_bridge.js
 node tests/test_winter_ui.js
 node tests/test_review_transfer.js
 node tests/test_note_bridge.js
+node tests/test_periodic_bridge.js
+node tests/test_research_bridge.js
+python -B -X utf8 examples/sc_trial/test_trial.py
+node examples/sc_trial/test_sc.cjs
 ```
 
 代码版本为 `0.1.0`。运行数据、个人配置、聊天绑定、原始材料和授权信息均不随公开代码分发。请从示例文件配置自己的环境，保留 `runtime/` 在版本控制之外。

@@ -192,7 +192,49 @@
     }
     return payload;
   }
-  async function finishRead(ticket,info,cost,detail,raw){
+  const boundSource=Symbol('periodic public source');
+  async function capturePublic(ticket,info,scope,bytes){
+    const rows=info.items||[];
+    const items=[];
+    let partial=!!info.partial||info.status==='partial'||rows.length>80;
+    for(const x of rows.slice(0,80)){
+      const url=publicURL(x.url);
+      if(!url||(['state_owned_recruitment','high_match_job_scan'].includes(task)&&
+        /^https?:\/\/(?:[^/]+\.)?(?:xiaohongshu\.com|xhslink\.com|zhihu\.com)(?=[:/]|$)/i.test(url))){
+        partial=true;
+        continue;
+      }
+      const body=String(x.summary||'');
+      const title=String(x.title||'');
+      const safe=text=>scrub(text,text.length+1).replace(/0\d{2,3}[- ]?\d{7,8}/g,'[略]');
+      items.push({url,title:safe(title),summary:safe(body),
+        summary_truncated:!!x.summary_truncated,date:scrub(x.published_at??x.date,48)});
+    }
+    const json=JSON.stringify({items,partial,tool_bytes:bytes});
+    const pieces=[];
+    let part='',length=0;
+    for(const ch of json){
+      const n=utf8(JSON.stringify(ch).slice(1,-1)).length;
+      if(length+n>7500){pieces.push(part);part='';length=0}
+      part+=ch;length+=n;
+    }
+    if(part)pieces.push(part);
+    if(pieces.length>512)throw Error('public capture too large');
+    for(let i=0;i<pieces.length;i++){
+      const reply=await subprocess({op:'_public_part',scope,id:ticket.id,part:i,total:pieces.length,chunk:pieces[i]},
+        'python -B -X utf8 personal-signal-monitor/tools/research.py');
+      if(i+1===pieces.length?reply.stored!==items.length:reply.next!==i+1)throw Error('incomplete transport');
+    }
+    if(partial)info.partial=true;
+  }
+  async function finishRead(ticket,info,cost,detail,raw,binding){
+    if(binding&&['success','partial'].includes(info.status)){
+      try{await capturePublic(ticket,info,binding,utf8(JSON.stringify(raw)).length)}
+      catch{
+        await rpc({op:'end',id:ticket.id,status:'unknown',...cost});
+        throw Error('Public capture unavailable. Reconcile the original receipt.');
+      }
+    }
     // Opt-in, process-local sink. No raw tool envelope on the CLI or shell.
     if(localRpc?.capture && ['success','partial'].includes(info.status)){
       await localRpc.capture(ticket,info,detail,utf8(JSON.stringify(raw)).length);
@@ -401,6 +443,7 @@
     const missing=xhs?!available.length:typeof fn!=='function';
     const scope=provider==='baidu'&&tool==='baidu_web_fetch'?'baidu_fetch':provider;
     const ticket=await rpc({op:'begin',task,provider:scope,tool,params,announcement_gap:announcementGap,
+      ...(options[boundSource]?{research_scope:options[boundSource]}:{}),
       ...(xhs?{xhs_instances:available,search_id:handle?.searchId,retry_of:options.retryOf,
         wait:options.wait!==false&&!options.retryOf,reuse_depth:true,comment_level:options.level,
         cache_profile:options.cacheProfile??(['bank_and_cmb_internship','winter_internship'].includes(task)?'live':'standard'),
@@ -437,7 +480,7 @@
         info.error_code='CONNECT_FAILED';
     }
     const cost=usage(r);
-    const result=await finishRead(ticket,info,cost,xhs&&tool==='get_feed_detail',r);
+    const result=await finishRead(ticket,info,cost,xhs&&tool==='get_feed_detail',r,options[boundSource]);
     // Never serialize raw responses or the note handles into history or cache.
     if(!xhs&&options.onLive&&['success','partial'].includes(result.status))options.onLive(r);
     if(!xhs)return {...result,...cost};
@@ -513,6 +556,20 @@
   async function research(req,scope){
     if(task==='phd_admissions')throw Error('Use the leased PhD runner');
     const {op,value,hint,name}=req;
+    if(op==='source'){
+      const {provider,tool,params,onLive}=req;
+      if(!scope||!['state_owned_recruitment','high_match_job_scan','bank_and_cmb_internship',
+          'winter_internship','interview_inbox'].includes(task)||
+          !((provider==='web'&&['search','open'].includes(tool))||
+            (provider==='firecrawl'&&['firecrawl_search','firecrawl_scrape'].includes(tool)))){
+        throw Error('Unsupported periodic source');
+      }
+      const result=await call(provider,tool,params,{[boundSource]:scope,onLive});
+      const {payload,origin,...receipt}=result;
+      if(!['cache','stale','success','partial'].includes(receipt.status))return receipt;
+      const view=await research({op:'page',id:receipt.id,hint,name},scope);
+      return {...receipt,...view};
+    }
     if(op==='search'||op==='detail'){
       const detail=op==='detail';
       if(typeof value!=='string'||!value.trim()||(detail&&!/^[0-9a-f]{24}$/.test(value)))

@@ -169,7 +169,7 @@ def local(db, task, req):
             panel["comparison"]=research_scope.comparison(store,scope,call_id,row["status"],row["tool"])
         if panel.get("total")==0:
             panel["gap"]=("empty_search" if row["source_status"]=="success"
-                          and row["tool"] in ("search_feeds","tavily_search","baidu_web_search")
+                          and row["tool"] in ("search_feeds","tavily_search","baidu_web_search","search","firecrawl_search")
                           else "incomplete_result")
         return {**out, **panel}
     index={r["evidence_id"]:r for r in store.refs(origin)}

@@ -175,8 +175,18 @@ def acquire(db, req, clock, *, checked=False, waiter=None):
     key = key_for(provider, tool, args)
     binding = research_scope.resolve(task, req.get("research_scope"), req.get("announcement_gap"))
     if binding:
-        require((provider, tool) in policy.EVIDENCE_OPS.values(), "不支持的取证操作")
+        require((provider, tool) in policy.EVIDENCE_OPS.values() or
+                policy.periodic_source(task,provider,tool), "不支持的取证操作")
+        if task=="interview_inbox":
+            from .periodic_capture import public_args
+            require(public_args(args),"仅接受脱敏公开备考问题")
         prior = research_scope.previous_attempt(db, binding, req, key)
+        if not prior and task in policy.PERIODIC_TASKS and db.execute(
+                """SELECT 1 FROM calls WHERE task=? AND cache_key=?
+                   AND (status='unknown' OR (status='running' AND expires<=?)) LIMIT 1""",
+                (task,key,clock.timestamp())).fetchone():
+            # A new binding cannot turn an old unconfirmed dispatch into a fresh request.
+            prior = {"status":"blocked","reason":"unresolved_request"}
         if prior:
             if waiter:
                 db.execute("DELETE FROM xhs_waiters WHERE id=?", (waiter.id,))

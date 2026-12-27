@@ -22,6 +22,9 @@ def handle(req, db, fetch=None, *, trial_store=None):
     if op in ("brief","page","excerpt","verify","read","context"):
         return lane.local(local_db,task,req)
     scope=research_scope.resolve(task,req.get("scope"),req.get("announcement_gap"))
+    if op=="_public_part":
+        from psm.periodic_capture import stage
+        return stage(db,task,scope,req)
     if op in ("_capture","_project"):
         reason=research_policy.skip_reason(task,"xhs","search_feeds",{},req.get("announcement_gap"))
         if reason:

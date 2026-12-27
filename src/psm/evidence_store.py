@@ -118,7 +118,9 @@ class EvidenceStore:
                                 (call_id,self.scope,time.time())).fetchone()
                 allowed={"detail":{"get_feed_detail"},"search":{"search_feeds","baidu_web_search","tavily_search"},
                          "web":{"baidu_web_fetch","tavily_extract"}}
-                if not live or live["tool"] not in allowed[kind] or (live["note"] and
+                from .research_policy import periodic_source
+                if not live or (live["tool"] not in allowed[kind] and
+                        periodic_source(self.scope,live["provider"],live["tool"])!=kind) or (live["note"] and
                         (not docs or docs[0]["id"]!=live["note"])):
                     raise ValueError("invalid live ticket")
             previous=db.execute("SELECT eid FROM ev_calls WHERE scope=? AND call_id=? ORDER BY ordinal",
