@@ -23,7 +23,7 @@ STATE=HERE/"state.json"
 D=dt.datetime
 COUNT=5
 CITIES={"成都","绵阳","南充","德阳"}
-LEGACY={"web":{"search","open"},"bailian":{"bailian_web_search"},"firecrawl":{"firecrawl_search","firecrawl_scrape"}}
+LEGACY={"web":{"search","open",*research_policy.WEB_FOLLOWUPS},"bailian":{"bailian_web_search"},"firecrawl":{"firecrawl_search","firecrawl_scrape","firecrawl_credit_usage"}}
 CRITICAL={"wrong_object","wrong_entry","missing_fact","unverified_claim","duplicate_request","duplicate_alert","lost_review",
           "id_conflict","permission","budget","receipt","coverage_drop","archive","concurrent","write_uncertain","unknown_delivery"}
 CHECKS=("original","replay","recovery","repeat","cross_day","expired_cache","correction","attachment","entry","review","notifications")
@@ -79,10 +79,10 @@ def snapshot():
             "SELECT id,cache_key FROM calls WHERE task=? AND status IN ('running','unknown')",(TASK,))}
         live=db.execute("SELECT count(*) FROM calls WHERE task=? AND status='running'",(TASK,)).fetchone()[0]
         gate=retrieval.execute(db,{"op":"status"},now())
-        budgets={p:dict(day=r["day"],left=r["daily_available"],month_left=r.get("monthly_available"))
-                 for p,r in gate["search_budgets"].items() if p in ("baidu","baidu_fetch")}
+        budgets={p:dict(day=r["day"],left=r.get("daily_available"),month_left=r.get("monthly_available"))
+                 for p,r in gate["search_budgets"].items() if p in ("baidu","baidu_fetch","tavily")}
         disabled=[p for p in ("xhs","zhihu") if p not in research_policy.TASKS[TASK].access.providers]
-        active=[r["provider"] for r in gate["circuits"] if r["active"] and r["provider"] in (*LEGACY,"baidu","baidu_fetch")]
+        active=[r["provider"] for r in gate["circuits"] if r["active"] and r["provider"] in (*LEGACY,"baidu","baidu_fetch","tavily")]
     with ro(LEDGER) as c:
         highrun=c.execute("SELECT coalesce(max(id),0) FROM runs WHERE task=?",(TASK,)).fetchone()[0]
         deliveries=list(c.execute("""SELECT a.id,a.state,a.receipt,a.evidence_id FROM alerts a JOIN evidence e ON a.evidence_id=e.id
@@ -119,11 +119,11 @@ def metrics(start):
         runs=[dict(r) for r in c.execute("SELECT id,status,new_items,alerts FROM runs WHERE task=? AND id>? ORDER BY id",(TASK,start["highrun"]))]
         dups=c.execute("""SELECT count(*) FROM alerts a JOIN evidence e ON a.evidence_id=e.id JOIN runs r ON e.first_run=r.id
               WHERE r.task=? AND e.first_run>? AND EXISTS(SELECT 1 FROM alerts b WHERE b.evidence_id=a.evidence_id AND b.id<a.id)""",(TASK,start["highrun"])).fetchone()[0]
-    limits=sum(r["provider"] in ("baidu","baidu_fetch") and r["claimed"] is None for r in live)
+    limits=sum(r["provider"] in ("baidu","baidu_fetch","tavily") and r["claimed"] is None for r in live)
     return dict(calls=len(rows),attempts=len(live),by_provider=providers,statuses=states,
         reservations=sum(r["units"] or 0 for r in rows),claims=sum(r["claimed"] or 0 for r in rows),
         orphan_budget=limits,duplicate_requests=len(live)-len({r["cache_key"] for r in live}),
-        forbidden=sum(r["provider"] not in (*LEGACY,"baidu","baidu_fetch") for r in rows),
+        forbidden=sum(r["provider"] not in (*LEGACY,"baidu","baidu_fetch","tavily") for r in rows),
         duplicate_alerts=dups,runs=runs)
 def measure(r):
     x=snapshot();m=metrics(r["before"])
@@ -324,8 +324,9 @@ def signature(provider,tool,params):
     # Deduplicate requested URLs across the supported live and compatibility paths.
     keys=[retrieval.key_for(provider,tool,params)]
     urls=[]
-    if provider=="web":urls=[a.get("ref_id") for a in params.get("open",[])]
+    if provider=="web":urls=[params["target"]] if tool=="click" else [a.get("ref_id") for a in params.get("open",[])]
     elif params.get("url"):urls=[params["url"]]
+    elif params.get("urls"):urls=params["urls"]
     for url in urls:
         if url and url.startswith(("http://","https://")):
             keys.append(digest(["url",signals.public_url(url).split("#")[0]]))
@@ -367,36 +368,101 @@ def settle(run,result,extra=None):
         if result["status"] in ("unknown","running") or result.get("reason")=="unresolved_request":
             return stop(s,r,["receipt"])
     return result
+def source_mirror(scope,pair):
+    from psm.sc_capture import Trial
+    return Trial(GATE,ARCHIVE,dict(task=TASK,scope=scope,op="_source" if pair else "_bailian",
+                                   provider=pair[0] if pair else None,tool=pair[1] if pair else None))
+
+def local_reader(scope,extra):
+    def local(**req):
+        extra["reads"]+=1
+        extra["verified"]+=int(req["op"]=="verify")
+        return research.handle(dict(task=TASK,scope=scope,**req),GATE,trial_store=ARCHIVE)
+    return local
+
 def compat(run,q):
     if q["op"]=="begin":
-        need(q["task"]==TASK and q["tool"] in LEGACY.get(q["provider"],()) and not q.get("research_scope"),"not_compatible")
-        duplicate=reserve(run,q["provider"],q["tool"],q["params"],None)
+        from psm.periodic_capture import search_scope
+        from psm.research_scope import resolve
+        provider,tool=q["provider"],q["tool"]
+        need(q["task"]==TASK and tool in LEGACY.get(provider,()) and not q.get("announcement_gap"),"not_compatible")
+        pair=(provider,tool) if (provider,tool) in research_policy.PERIODIC_SOURCES else None
+        scope=q.get("research_scope")
+        if scope is not None:
+            need(pair and resolve(TASK,scope) and scope["run"]==run,"wrong source slot")
+        elif q.get("capture_periodic") and (pair or research_policy.bound_search(TASK,provider,tool)):
+            scope=search_scope(run,q)
+            q=dict(q,research_scope=scope)
+        if provider=="web" and tool in research_policy.WEB_FOLLOWUPS:
+            from psm.bound_actions import parent
+            need(scope,"missing_parent")
+            with ro(ARCHIVE) as db:
+                parent(db,TASK,resolve(TASK,scope),tool,q["params"],mirror=True)
+        duplicate=reserve(run,provider,tool,q["params"],scope["subject"] if scope and pair else None)
         if duplicate:return duplicate
+        mirror=source_mirror(scope,pair) if scope else None
         ticket=retrieval.dispatch(q,GATE)
+        if mirror and ticket.get("id"):
+            mirror.sync(ticket["id"])
+            if q.get("capture_periodic"):ticket["capture_scope"]=scope
         if ticket["status"]!="running":return settle(run,ticket)
-        with edit() as s:current(s,run)["pending"]["id"]=ticket["id"]
+        with edit() as s:
+            pending=current(s,run)["pending"]
+            pending["id"]=ticket["id"]
+            if mirror:
+                pending.update(capture_scope=scope,source_pair=pair)
         return ticket
     if q["op"]=="end":
         with edit() as s:
             pending=current(s,run)["pending"]
             need(pending and pending.get("id")==q["id"],"foreign_ticket")
-        return settle(run,retrieval.dispatch(q,GATE))
+        result=retrieval.dispatch(q,GATE)
+        scope=pending.get("capture_scope")
+        pair=pending.get("source_pair")
+        extra=dict(reads=0,verified=0)
+        if scope:
+            source_mirror(scope,pair).sync(q["id"])
+        if pair and result["status"] in ("success","partial"):
+            local=local_reader(scope,extra)
+            page=local(op="page",id=q["id"])
+            result.update({k:page[k] for k in ("comparison","gap") if k in page})
+            if (pending.get("original_hash") and result["status"]=="success" and
+                    page.get("comparison",{}).get("state") in ("first","changed","unchanged")):
+                doc=sc_jobs.verified_body(local,q["id"],page["documents"][0]["url"])
+                need(digest([doc.url,doc.title,doc.text])==pending["original_hash"],"comparison_mismatch")
+                extra["matched"]=True
+                result["same_response"]=dict(matched=True,verified_slices=extra["verified"],chars=len(doc.text))
+        return settle(run,result,extra)
     need(q["op"] in ("credit","policy","status") and q.get("task",TASK)==TASK,"not_compatible")
     return retrieval.dispatch(q,GATE)
 def bound(run,q,connector=None):
     op=q["op"]
     need(q["task"]==TASK and q.get("scope") and not q.get("announcement_gap"),"bad_task")
     scope=q["scope"]
-    if op in ("context","page","excerpt","verify","read","brief"):
+    if op=="_public_part":
+        from psm.periodic_capture import stage
+        from psm.research_scope import resolve
+        with edit() as s:
+            p=current(s,run)["pending"]
+            need(p and p.get("id")==q["id"] and p.get("capture_scope")==scope,"wrong search ticket")
+        def observe(row):
+            # Compare only a complete live body. Do not put its contents in the slot state.
+            with edit() as s:
+                pending=current(s,run)["pending"]
+                need(pending and pending.get("id")==q["id"],"foreign_ticket")
+                if s["mode"]!="accepted" and not row.get("summary_truncated") and row.get("summary"):
+                    pending["original_hash"]=digest([clean_url(row["url"]),clean(row.get("title")),clean(row["summary"])])
+        return stage(ARCHIVE,TASK,resolve(TASK,scope),q,observe=observe)
+    if op in ("context","page","excerpt","verify","read","brief","image"):
         with edit() as s:
             r=current(s,run)
             need(re.fullmatch(r"sc37-\d{8}-(0915|1615)",scope["run"]) and scope["run"]<=run,"unknown_round")
             r["local_reads"]+=1
         return research.handle(q,GATE,trial_store=ARCHIVE)
-    need(op in ("open","find") and scope["run"]==run,"not_sc_web")
+    need(op in research_policy.EVIDENCE_WEB and scope["run"]==run,"not_sc_web")
     need(callable(connector),"offline example requires a mock connector")
     provider,tool=research_policy.EVIDENCE_WEB[op]
-    args={"url" if op=="open" else "query":q["value"]}
+    args={"urls":[q["value"]]} if op=="extract" else {"url" if op=="open" else "query":q["value"]}
     duplicate=reserve(run,provider,tool,args,scope["subject"])
     if duplicate:return duplicate
     live=[]
@@ -407,11 +473,8 @@ def bound(run,q,connector=None):
         return data
     result=research.handle(q,GATE,once,trial_store=ARCHIVE)
     extra=dict(reads=0,verified=0)
-    def local(**req):
-        extra["reads"]+=1
-        extra["verified"]+=int(req["op"]=="verify")
-        return research.handle(dict(task=TASK,scope=scope,**req),GATE,trial_store=ARCHIVE)
-    if op=="open" and result.get("comparison",{}).get("state") in ("first","changed","unchanged"):
+    local=local_reader(scope,extra)
+    if op in ("open","extract") and result.get("comparison",{}).get("state") in ("first","changed","unchanged"):
         original,=live[0]["items"]
         if read(STATE)["mode"]!="accepted":
             doc=sc_jobs.verified_body(local,result["id"],q["value"])

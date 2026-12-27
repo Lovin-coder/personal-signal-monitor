@@ -27,7 +27,8 @@ def verified_body(ask, receipt, url):
     """Re-open the local receipt, never accept candidate text or a host-supplied proof."""
     page = ask(op="page", id=receipt)
     docs = page.get("documents", [])
-    if (page.get("tool") != "baidu_web_fetch" or page.get("status") != "success"
+    if (page.get("tool") not in ("baidu_web_fetch","tavily_extract","open","click","firecrawl_scrape")
+            or page.get("status") != "success"
             or page.get("comparison", {}).get("state") not in ("first", "unchanged", "changed")
             or len(docs) != 1 or docs[0]["url"] != url):
         raise ValueError("无本轮同源完整正文")

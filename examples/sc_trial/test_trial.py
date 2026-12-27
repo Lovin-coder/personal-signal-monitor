@@ -124,7 +124,7 @@ class TrialTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.ask(run,"page",subject="other",id=result["id"])
         with self.assertRaises(ValueError):
-            self.ask(run,"tavily")
+            self.ask(run,"search")
         with closing(sqlite3.connect(t.GATE)) as c:
             self.assertEqual(c.execute("select count(*) from search_reservations").fetchone()[0],1)
         self.assertTrue(t.ARCHIVE.is_file())
@@ -144,6 +144,9 @@ class TrialTest(unittest.TestCase):
         self.assertEqual(self.attempts,0)
     def test_legacy_web_and_supplier_gates(self):
         run=self.start()["run"]
+        usage=t.compat(run,dict(op="begin",task=t.TASK,provider="firecrawl",tool="firecrawl_credit_usage",params={}))
+        self.assertNotIn("capture_scope",usage)
+        t.compat(run,dict(op="end",id=usage["id"],status="success"))
         for provider,tool in (("web","search"),("bailian","bailian_web_search"),
                               ("firecrawl","firecrawl_search"),("firecrawl","firecrawl_scrape")):
             q=dict(op="begin",task=t.TASK,provider=provider,tool=tool,params=dict(query="fixture"))
@@ -155,6 +158,84 @@ class TrialTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 t.compat(run,dict(op="begin",task=t.TASK,provider=provider,tool=tool,params={}))
         self.assertEqual(t.read(t.STATE)["rounds"][0]["bound_results"],0)
+    def test_sc_js_python(self):
+        run=self.start()["run"]
+        with subprocess.Popen(["node",str(Path(__file__).with_name("test_sc.cjs")),"--trial"],
+                stdin=subprocess.PIPE,stdout=subprocess.PIPE,encoding="utf-8") as js:
+            try:
+                for line in js.stdout:
+                    mode,q=json.loads(line)
+                    result=(t.bound if mode=="research" else t.compat)(run,q)
+                    js.stdin.write(json.dumps(result)+"\n")
+                    js.stdin.flush()
+                self.assertEqual(js.wait(10),0)
+            finally:
+                if js.poll() is None:js.kill()
+        r=t.read(t.STATE)["rounds"][0]
+        self.assertEqual((r["matched"],r["replays"],r["pending"]),(4,1,None))
+        self.assertGreater(r["verified"],2)
+
+    def test_new_sources_same_slot(self):
+        run=self.start()["run"]
+        scope=dict(run=run,subject="office")
+        url="https://example.org/sc"
+        self.assertEqual(self.ask(run,"tavily","公开公告")["status"],"success")
+        self.slot+=t.dt.timedelta(seconds=2)
+        self.assertTrue(self.ask(run,"extract",url)["same_response"]["matched"])
+        self.assertEqual(self.ask(run,"open",url)["reason"],"already_attempted")
+        self.assertEqual(self.attempts,2)
+        for provider,tool in t.research_policy.PERIODIC_SOURCES:
+            if tool in t.research_policy.WEB_FOLLOWUPS:continue
+            self.slot+=t.dt.timedelta(seconds=3)
+            link="https://example.org/"+tool
+            body=tool in ("open","firecrawl_scrape")
+            params=({"open":[{"ref_id":link}]} if provider=="web" else {"url":link}) if body else {"query":tool}
+            q=dict(op="begin",task=t.TASK,provider=provider,tool=tool,params=params,research_scope=scope)
+            with self.assertRaises(ValueError):
+                t.compat(run,dict(q,research_scope=dict(scope,run="foreign")))
+            ticket=t.compat(run,q)
+            cid=ticket["id"]
+            item=dict(url=link,title="示例",summary="岗位"*900+"末尾")
+            t.bound(run,dict(op="_public_part",task=t.TASK,scope=scope,id=cid,part=0,total=1,
+                             chunk=json.dumps(dict(items=[item]),ensure_ascii=False)))
+            answer=t.compat(run,dict(op="end",id=cid,status="success",payload=dict(items=[dict(item,summary="岗位")])))
+            if body:
+                self.assertTrue(answer["same_response"]["matched"])
+                self.assertEqual(self.ask(run,"extract",link)["reason"],"already_attempted")
+            else:
+                self.assertEqual(answer["comparison"]["state"],"discovery")
+            self.assertEqual(t.compat(run,q)["status"],"recorded")
+            with self.assertRaises(ValueError):
+                self.ask(run,"page",subject="other",id=cid)
+        r=t.read(t.STATE)["rounds"][0]
+        self.assertEqual((r["matched"],r["pending"]),(3,None))
+        summary=t.metrics(r["before"])
+        self.assertEqual((summary["claims"],summary["reservations"],summary["orphan_budget"],summary["forbidden"]),(2,2,0,0))
+        self.assertNotIn("岗位末尾".encode(),t.GATE.read_bytes())
+
+    def test_bailian_legacy_path_mirrors_before_projecting(self):
+        run=self.start()["run"]
+        q=dict(op="begin",task=t.TASK,provider="bailian",tool="bailian_web_search",
+               params={"query":"示例招考"},capture_periodic=True)
+        ticket=t.compat(run,q)
+        scope=ticket["capture_scope"]
+        self.assertEqual(scope["run"],run)
+        cid=ticket["id"]
+        row=dict(title="模拟",url="https://example.org/a",summary="公告"*1200+"摘要末尾")
+        t.bound(run,dict(task=t.TASK,scope=scope,op="_public_part",id=cid,part=0,total=1,
+                         chunk=json.dumps(dict(items=[row]),ensure_ascii=False)))
+        t.compat(run,dict(op="end",id=cid,status="success",payload=dict(items=[dict(row,summary="公告")])))
+        def ask(op,**kw):
+            return t.bound(run,dict(task=t.TASK,scope=scope,op=op,id=cid,**kw))
+        result=ask("page")
+        self.assertEqual(result["comparison"]["state"],"discovery")
+        key=result["candidates"][0]["key"]
+        excerpt=ask("excerpt",key=key,hint="末尾")["excerpts"][0]
+        self.assertIn("末尾",ask("verify",**excerpt)["proof"]["quote"])
+        self.assertEqual(t.compat(run,q)["reason"],"already_attempted")
+        self.assertEqual(t.read(t.STATE)["rounds"][0]["bound_results"],0)
+        self.assertNotIn("摘要末尾".encode(),t.GATE.read_bytes())
+        self.assertIn("摘要末尾".encode(),t.ARCHIVE.read_bytes())
     def test_mixed_rounds_do_not_cancel_the_fifth_observation(self):
         for i in range(8):
             v=self.scan("partial" if i%2==0 else "ok")

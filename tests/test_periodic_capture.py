@@ -76,7 +76,7 @@ class PublicCapture(unittest.TestCase):
     def test_announcements_and_public_prep(self):
         for task in TASKS[:2]:
             self.assertEqual(self.begin(task,"https://www.zhihu.com/question/1")["status"],"skipped")
-        for task in ("sichuan_talent_introduction","hainan666","public_search_manual"):
+        for task in ("hainan666","public_search_manual"):
             with self.assertRaises(ValueError):self.begin(task)
         for query in ("同学@example.org 面试","验证码 123456","个人简历 面试","收件箱内容"):
             with self.assertRaises(ValueError):
@@ -122,6 +122,7 @@ class PublicCapture(unittest.TestCase):
         for task in TASKS:
             allowed=retrieval.dispatch({"op":"policy","task":task},self.db,self.clock)["bound_sources"]
             self.assertEqual(set(map(tuple,allowed)),{("web","search"),("web","open"),
+                ("web","click"),("web","find"),("web","screenshot"),
                 ("firecrawl","firecrawl_search"),("firecrawl","firecrawl_scrape")})
         for provider in ("xhs","zhihu"):
             tool="search_feeds" if provider=="xhs" else "zhihu_search"

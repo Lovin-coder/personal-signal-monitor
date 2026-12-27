@@ -98,16 +98,34 @@ async function run(input,urls,invoke=connector,gate=rpc,store=null,sink=evidence
     if(input.task==='phd_admissions')throw Error('use the PhD runner');
     const {task,announcement_gap,tool,scope}=input;
     if(!['search_feeds','get_feed_detail'].includes(tool))throw Error('public read required');
+    let sourceNote;
     const rpcWithCapture=req=>gate(req.op==='begin'&&scope?{...req,research_scope:scope}:req);
     rpcWithCapture.capture=(ticket,info,detail,tool_bytes)=>{
       try{
-        sink({op:'_capture',task,announcement_gap,scope,id:ticket.id,kind:detail?'detail':'search',
+        sink({op:'_capture',task,announcement_gap,scope,id:ticket.id,kind:detail?'detail':'search',source_note:sourceNote,
           items:info.items,comments:info.comments||[],partial:!!info.partial||info.status==='partial',tool_bytes});
       }catch{
         gate({op:'end',id:ticket.id,status:'unknown'});
         throw Error('evidence_write_failed');
       }
     };
+    if(input.profileIndex!==undefined){
+      const i=input.profileIndex;
+      if(!scope||tool!=='search_feeds'||!Number.isSafeInteger(i)||i<0||i>=80||
+         !['bank_and_cmb_internship','winter_internship','interview_inbox'].includes(task))
+        return {status:'skipped',reason:'provider_disabled'};
+      if(!Object.keys(urls).length)return {status:'tool_unavailable'};
+      const live=bridge(task,io,announcement_gap,rpcWithCapture,null,store);
+      const first=await live.call('xhs',tool,input.args,{...input.options,noRetry:true});
+      const note=first.payload?.items?.[i]?.id;
+      const search={id:first.id,status:first.status};
+      if(!['success','partial'].includes(first.status)||!note)
+        return {status:'blocked',reason:first.reason||'needs_live_search',search};
+      sourceNote=note;
+      const profile=await live.profile(note);
+      if(!['success','partial','cache','stale'].includes(profile.status))return {...profile,search};
+      return {...sink({op:'_project',task,announcement_gap,scope,result:profile}),search};
+    }
     const result=await run({...input,op:'read'},urls,invoke,rpcWithCapture,store);
     if(result.nativeOnly)return {status:'tool_unavailable'};
     if(!['success','partial','cache','stale'].includes(result.status))return result;

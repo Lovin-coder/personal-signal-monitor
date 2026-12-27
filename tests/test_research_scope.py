@@ -123,7 +123,8 @@ class Subjects(unittest.TestCase):
         for name in retrieval.ANNOUNCEMENT_TASKS:
             case=info(name)["research"]
             self.assertEqual(case["mode"],"periodic")
-            self.assertEqual(set(case["operations"]),{"find","open","tavily","extract"})
+            self.assertEqual(set(case["operations"]),{"find","open","tavily","extract",
+                "web_find","web_click","pdf_page","image","document"})
         self.assertFalse(self.db.exists())
 
     def test_interrupted_before_capture_and_read_only_empty(self):

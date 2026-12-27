@@ -138,9 +138,11 @@
     const id=x.contentid??x.id;
     return {
       id:typeof id==='string'||Number.isSafeInteger(id)?String(id):'',
-      title:first(x.title),url:first(x.url,x.link),
+      title:first(x.title,x.contenttitle),url:first(x.url,x.link,x.contenturl,x.sourceurl),
       summary:first(x.summary,x.contenttext,x.snippet,x.description,x.content,x.markdown),
-      summary_truncated:x.livetruncated===true||x.summarytruncated===true,
+      abstract:first(x.summary,x.snippet,x.description),
+      body:first(x.contenttext,x.rawcontent,x.body,x.content,x.markdown,x.answertext),
+      summary_truncated:x.livetruncated===true||x.summarytruncated===true||x.truncated===true||x.hasmore===true,
       published_at:stamp(x.publishedat,x.publishtime,x.publishedtime,x.publishdate),
       created_at:stamp(x.createtime,x.createdat),edited_at:stamp(x.edittime,x.editedat,x.updatetime,x.updatedat),
       date:stamp(x.date)
@@ -193,24 +195,205 @@
     return payload;
   }
   const boundSource=Symbol('periodic public source');
+  const searchPair=(p,t)=>(p==='bailian'&&t==='bailian_web_search')||
+    (p==='zhihu'&&['zhihu_search','global_search'].includes(t));
+  const officialOnly=['sichuan_talent_introduction','state_owned_recruitment','high_match_job_scan'].includes(task);
+  const managedSearch=officialOnly||['bank_and_cmb_internship','winter_internship','interview_inbox'].includes(task);
+  function eligibleRow(x){
+    if(!officialOnly)return true;
+    const value=String(x.url||'').normalize('NFKC');
+    return !/(?:^|[:./])(?:zhihu\.com|xiaohongshu\.com|xhslink\.com)\.?(?=[:/?#]|$)/i.test(value);
+  }
+  function cleaned(value){
+    return String(value||'').normalize('NFKC')
+      .replace(/<script\b[^>]*>[\s\S]*?<\/script>|<[^>]*>/gi,' ')
+      .replace(/(?:https?:\/\/|www\.)[^\s<>"'，。；、？！）】)]+/gi,'[链接]')
+      .replace(/(?:xsec[_-]?token|cookie|bearer|api[_-]?key|authorization|signature|secret|password|sessionid|access_token|验证码|密钥)[^\r\n]*/gi,'[略]')
+      .replace(/[\w.+-]+@[\w.-]+|(?:\+?86[- ]?)?1[3-9](?:[- ]?\d){9}|0\d{2,3}[- ]?\d{7,8}|\d{17}[\dXx]|(?:sk-|ghp_|tvly-|github_pat_|eyJ)[\w.-]{8,}/gi,'[略]')
+      .replace(/(?:联系人|联系电话|微信号|身份证号|真实姓名|个人邮箱)\s*[:：]\s*[^,;。；\s]+/g,'[略]')
+      .replace(/\s+/gu,' ').trim();
+  }
+  async function captureSearch(ticket,info,scope,bytes){
+    // Never split an unsanitized envelope or send arbitrary metadata to the local sink.
+    const chunks=[];
+    let group=[];
+    const encode=items=>JSON.stringify({items,partial:!!info.partial,tool_bytes:bytes});
+    const fits=items=>utf8(JSON.stringify(encode(items))).length<=7750;
+    const flush=()=>{chunks.push(encode(group));group=[]};
+    for(const [ordinal,item] of (info.items||[]).entries()){
+      const url=publicURL(item.url);
+      const meta={ordinal,url:url.replace(/([?&])(?:uid|userid|openid|signature|auth|access_key)=[^&#]*/gi,'$1'),
+        date:item.date,published_at:item.published_at,
+        created_at:item.created_at,edited_at:item.edited_at,summary_truncated:item.summary_truncated};
+      const values={title:cleaned(item.title),summary:cleaned(item.abstract),body:cleaned(item.body)};
+      const row={...meta,...values};
+      if(fits([...group,row])){group.push(row);continue}
+      if(group.length)flush();
+      if(fits([row])){group.push(row);continue}
+      if(!fits([meta]))throw Error("oversize public locator");
+      group.push(meta);
+      for(const [key,value] of Object.entries(values)){
+        const text=Array.from(value);
+        for(let i=0;i<text.length;){
+          let lo=1,hi=Math.min(text.length-i,7400);
+          const piece=n=>({ordinal,[key]:text.slice(i,i+n).join('')});
+          while(lo<hi){
+            const n=Math.ceil((lo+hi)/2);
+            if(fits([piece(n)]))lo=n;else hi=n-1;
+          }
+          flush();group.push(piece(lo));i+=lo;
+        }
+      }
+    }
+    flush();
+    if(chunks.length>512)throw Error('public capture too large');
+    for(const [part,chunk] of chunks.entries()){
+      const reply=await subprocess({op:'_public_part',scope,id:ticket.id,part,total:chunks.length,chunk},
+        'python -B -X utf8 personal-signal-monitor/tools/research.py');
+      if(part+1===chunks.length?reply.stored!==info.items.length:reply.next!==part+1)
+        throw Error('incomplete discovery capture');
+    }
+  }
+  const followups={web_find:'find',web_click:'click',pdf_page:'screenshot'};
+  const liveRefs=new Map();
+  let firecrawlLeft=null;
+  function observeCredit(raw){
+    const x=raw?.structuredContent?.structuredContent??raw?.structuredContent??parse(raw?.content?.[0]?.text);
+    const left=x?.data?.remainingCredits??x?.remainingCredits??x?.data?.remaining_credits;
+    firecrawlLeft=Number.isSafeInteger(left)&&left>=0?left:null;
+  }
+  function pageLinks(text,explicit){
+    const links=[];
+    function add(id,url){
+      if(Number.isSafeInteger(id)&&publicURL(url)&&eligibleRow({url}))links.push({id,url});
+    }
+    if(Array.isArray(explicit))for(const x of explicit)add(x?.id,x?.url??x?.href);
+    for(const m of text.matchAll(/【(\d+)†[^】\n]*?(?:†(https?:\/\/[^\s】]+)】|】\s*\((https?:\/\/[^\s)]+)\))/gu))
+      add(Number(m[1]),m[2]||m[3]);
+    for(const m of text.matchAll(/\[(\d+)(?:†[^\]\n]+)?\]\((https?:\/\/[^\s)]+)\)/gu))add(Number(m[1]),m[2]);
+    return links;
+  }
+  function nativeArgs(provider,tool,args){
+    if(provider==='web'&&['find','click','screenshot'].includes(tool)){
+      const ref_id=liveRefs.get(args.parent)||args.url;
+      if(tool==='find')return {find:[{ref_id,pattern:args.pattern}]};
+      if(tool==='click')return {click:[{ref_id,id:args.link}]};
+      return {screenshot:[{ref_id,pageno:args.page}]};
+    }
+    if(provider==='firecrawl'&&args.document){
+      const pdf=/\.pdf(?:\?|$)/i.test(args.url);
+      return {url:args.url,formats:['markdown'],redactPII:true,storeInCache:false,
+              ...(pdf?{parsers:['pdf'],pdfOptions:{maxPages:args.pages}}:{})};
+    }
+    return args;
+  }
+  function followupResult(tool,p,r,info){
+    if((info.status==='error'&&tool!=='screenshot')||r?.isError||r?.structuredContent?.success===false||r?.structuredContent?.error||
+       !['error','success','partial'].includes(info.status))return info;
+    const x=r?.structuredContent?.structuredContent??r?.structuredContent??parse(r?.content?.[0]?.text);
+    const meta=x?.data?.metadata??x?.metadata??{};
+    const gap={status:'partial',partial:true,items:[],filtered:true,action:p};
+    if(tool==='screenshot'){
+      const images=(r?.content||[]).filter(v=>v.type==='image'||v.type==='image_url');
+      const src=images[0]?.image_url?.url??images[0]?.image_url;
+      const pixels=images[0]?.data??(typeof src==='string'?src.match(/^data:image\/(?:png|jpeg|webp);base64,(.+)$/i)?.[1]:null);
+      if(images.length!==1||typeof pixels!=='string'||!pixels.length||pixels.length>3000000||
+         !/^[A-Za-z0-9+/]+=*$/.test(pixels)||(meta.pageno!=null&&meta.pageno!==p.page)||
+         (meta.url&&meta.url!==p.url))return gap;
+      return {status:'success',items:[{title:'PDF',url:p.url}],action:p,pixels};
+    }
+    if(tool==='find'||tool==='click'){
+      if(info.items?.length!==1||info.items[0].url!==(p.target||p.url))return gap;
+      if(tool==='find'){info.partial=true;info.status='partial'}
+    }else if(p.document){
+      const data=x?.data??x;
+      const total=meta.numPages??meta.totalPages??meta.pdfPages??meta.pageCount??meta.pages;
+      if(typeof data?.markdown!=='string'||!data.markdown.trim()||
+          [meta.sourceURL,meta.url].some(u=>u&&u!==p.url)||meta.statusCode>=400)return gap;
+      info.items=[{title:meta.title,url:p.url,summary:data.markdown,date:meta.publishedTime}];
+      if(Number.isSafeInteger(total)&&total>0)info.total_pages=total;
+      if((/\.pdf(?:\?|$)/i.test(p.url)&&(!info.total_pages||total>p.pages))||
+          x?.warning||data?.warning||meta.truncated||data?.partial||info.partial){
+        info.partial=true;info.status='partial';
+      }
+    }
+    return {...info,action:p};
+  }
+  async function boundAction(req,scope){
+    if(!scope||!managedSearch)throw Error('Periodic binding required');
+    if(req.op==='image'){
+      const {id,key}=req;
+      let page=1,base,bytes='';
+      do{
+        const out=await subprocess({op:'image',scope,id,key,page},'python -B -X utf8 personal-signal-monitor/tools/research.py');
+        if(out?.gap)return out;
+        if(!out?.coverage?.visual_only||out.id!==id||out.key!==key||!out.chunk||
+           (base&&out.coverage.sha256!==base.coverage.sha256))throw Error('Invalid page receipt');
+        if(!base){const {chunk,next_page,...meta}=out;base=meta}
+        bytes+=out.chunk;
+        if(!out.next_page)break;
+        if(out.next_page!==++page||page>170)throw Error('Invalid visual sequence');
+      }while(true);
+      return {...base,image_url:'data:image/png;base64,'+bytes};
+    }
+    if(req.op==='profile'){
+      if(officialOnly)return {status:'skipped',reason:'provider_disabled'};
+      const pick=req.index;
+      if(!Number.isSafeInteger(pick)||pick<0||pick>=80||typeof req.value!=='string'||!req.value.trim())
+        throw Error('Public search and a zero-based note index required');
+      return session({op:'research',scope,tool:'search_feeds',args:{keyword:req.value,filters:req.filters||{}},
+        profileIndex:pick,options:{wait:req.wait,cacheProfile:req.cacheProfile}});
+    }
+    let provider='web',tool=followups[req.op],params;
+    if(req.op==='document'){
+      provider='firecrawl';tool='firecrawl_scrape';
+      const pages=req.pages??1;
+      if(!publicURL(req.value)||!Number.isSafeInteger(pages)||pages<1||pages>2)throw Error('Public attachment required');
+      if(!eligibleRow({url:req.value}))return {status:'skipped',reason:'provider_disabled'};
+      if(firecrawlLeft===null||firecrawlLeft<pages)return {status:'blocked',reason:'credit_unconfirmed'};
+      params={url:req.value,document:true,pages};
+    }else{
+      const parent=await research({op:'page',id:req.id},scope);
+      const doc=parent.documents?.[0];
+      if(!doc||parent.documents.length!==1||!['open','click'].includes(parent.tool)||
+         !['partial','success'].includes(parent.status))return {status:'blocked',reason:'missing_web_parent'};
+      params={parent:req.id,url:doc.url};
+      if(tool==='find'){
+        if(typeof req.pattern!=='string'||!req.pattern.trim()||req.pattern.length>120)throw Error('Public phrase required');
+        params.pattern=req.pattern;
+      }else if(tool==='click'){
+        const link=doc.links?.find(x=>x.id===req.link);
+        if(!link)return {status:'blocked',reason:'unverified_link'};
+        Object.assign(params,{link:link.id,target:link.url});
+      }else{
+        if(req.publicPage!==true||!Number.isSafeInteger(req.page)||req.page<0||req.page>=10000||
+           !/\.pdf(?:\?|$)/i.test(doc.url))return {status:'blocked',reason:'public_pdf_required'};
+        Object.assign(params,{page:req.page,public:true});
+      }
+    }
+    const result=await call(provider,tool,params,{[boundSource]:scope});
+    const {payload,origin,...receipt}=result;
+    if(!['cache','stale','partial','success'].includes(result.status))return receipt;
+    return {...receipt,...await research({op:'page',id:receipt.id},scope)};
+  }
   async function capturePublic(ticket,info,scope,bytes){
     const rows=info.items||[];
     const items=[];
     let partial=!!info.partial||info.status==='partial'||rows.length>80;
     for(const x of rows.slice(0,80)){
       const url=publicURL(x.url);
-      if(!url||(['state_owned_recruitment','high_match_job_scan'].includes(task)&&
-        /^https?:\/\/(?:[^/]+\.)?(?:xiaohongshu\.com|xhslink\.com|zhihu\.com)(?=[:/]|$)/i.test(url))){
+      if(!url||!eligibleRow({url})){
+        info.filtered=true;
         partial=true;
         continue;
       }
       const body=String(x.summary||'');
       const title=String(x.title||'');
       const safe=text=>scrub(text,text.length+1).replace(/0\d{2,3}[- ]?\d{7,8}/g,'[略]');
-      items.push({url,title:safe(title),summary:safe(body),
+      items.push({url,title:safe(title),summary:safe(body),links:x.links,
         summary_truncated:!!x.summary_truncated,date:scrub(x.published_at??x.date,48)});
     }
-    const json=JSON.stringify({items,partial,tool_bytes:bytes});
+    const json=JSON.stringify({items,partial,tool_bytes:bytes,action:info.action,pixels:info.pixels,total_pages:info.total_pages});
     const pieces=[];
     let part='',length=0;
     for(const ch of json){
@@ -227,9 +410,9 @@
     }
     if(partial)info.partial=true;
   }
-  async function finishRead(ticket,info,cost,detail,raw,binding){
+  async function finishRead(ticket,info,cost,detail,raw,binding,searchCapture){
     if(binding&&['success','partial'].includes(info.status)){
-      try{await capturePublic(ticket,info,binding,utf8(JSON.stringify(raw)).length)}
+      try{await (searchCapture?captureSearch:capturePublic)(ticket,info,binding,utf8(JSON.stringify(raw)).length)}
       catch{
         await rpc({op:'end',id:ticket.id,status:'unknown',...cost});
         throw Error('Public capture unavailable. Reconcile the original receipt.');
@@ -310,14 +493,27 @@
       if((t==='search_feeds'||t==='user_profile')&&Array.isArray(data?.feeds)){
         if(!data.feeds.length&&failure(msg)!=='error')return {status:failure(msg)};
         const items=[];
+        const scopedProfile=t==='user_profile'&&managedSearch&&!!localRpc?.capture;
         for(const x of data.feeds){
-          if(!x.noteCard?.user||!/^[0-9a-f]{24}$/i.test(x.id))continue;
+          if(!x?.noteCard||(!x.noteCard.user&&!scopedProfile)||!/^[0-9a-f]{24}$/i.test(x.id))continue;
+          if(scopedProfile){
+            const owner=x.noteCard.user?.userId||x.noteCard.user?.user_id;
+            if(owner&&owner!==args.user_id)continue;
+            items.push({id:x.id,title:x.noteCard.displayTitle??x.noteCard.title,
+              url:'https://www.xiaohongshu.com/explore/'+x.id,
+              summary:x.noteCard.desc??x.noteCard.description,date:x.noteCard.time??x.noteCard.publishTime});
+            continue;
+          }
           const user=x.noteCard.user;
           if(t==='search_feeds' && x.xsecToken)
             newHandles.set(x.id,{token:x.xsecToken,userId:user.userId||user.user_id,
                                  profileToken:user.xsecToken||x.xsecToken});
           items.push({id:x.id,title:x.noteCard.displayTitle,author:x.noteCard.user.nickname,
             url:'https://www.xiaohongshu.com/explore/'+x.id,comment_count:parseInt(x.noteCard.interactInfo?.commentCount,10)});
+        }
+        if(scopedProfile){
+          const partial=!!(data.hasMore||data.has_more||items.length!==data.feeds.length);
+          return {status:partial?'partial':'success',partial,items};
         }
         return {status:items.length?'success':'partial',items};
       }
@@ -350,7 +546,8 @@
       const items=chunks.map(x=>{
         const first=x.split('\n')[0],found=first.match(/\((https?:\/\/[^\s)]+)/);
         if(!found||/^Internal Error/.test(first))return null;
-        return {url:found[1],title:first.split(' (http')[0],summary:x.slice(first.length)};
+        return {url:found[1],title:first.split(' (http')[0],summary:x.slice(first.length),
+          links:pageLinks(x, data?.links)};
       }).filter(Boolean);
       return items.length?{status:'success',items,partial:items.length<chunks.length}:{status:'error'};
     }
@@ -358,9 +555,10 @@
       const rows=Array.isArray(data)?data:[data?.items,data?.Items,data?.pages,data?.Pages,
         data?.results,data?.web,data?.documents].find(Array.isArray);
       if(rows){
-        const items=rows.filter(x=>x&&typeof x==='object'&&!Array.isArray(x)).map(searchRow);
-        const partial=items.length!==rows.length||[data.has_more,data.hasMore,data.HasMore,data.partial].includes(true);
-        return {status:partial?'partial':'success',partial,items,searchRows:true};
+        const all=rows.filter(x=>x&&typeof x==='object'&&!Array.isArray(x)).map(searchRow);
+        const items=all.filter(eligibleRow);
+        const partial=items.length!==rows.length||[data.has_more,data.hasMore,data.HasMore,data.partial,d?.partial].includes(true);
+        return {status:partial?'partial':'success',partial,items,searchRows:true,filtered:items.length!==all.length};
       }
     }
     const arr=Array.isArray(data)?data:[data?.web,data?.results,data?.items,data?.documents].find(Array.isArray);
@@ -384,6 +582,8 @@
     if(provider==='xhs' && !['search_feeds','get_feed_detail','user_profile','check_login_status'].includes(tool))
       return {status:'skipped',reason:'not_public_read'};
     const prefixes={xhs:'mcp__xiaohongshu__',zhihu:'mcp__zhihu__',bailian:'mcp__bailian_websearch__',firecrawl:'mcp__codex_apps__firecrawl_',baidu:'mcp__baidu_search__',tavily:'mcp__tavily__'};
+    if(((provider==='web'&&['find','click','screenshot'].includes(tool))||
+        (provider==='firecrawl'&&args.document))&&!options[boundSource])throw Error('Use a bound public operation');
     const params={...args};
     delete params.conversationId;
     if(params.xsec_token||params.xsecToken)throw Error("Use detail(id), never pass a token.");
@@ -443,6 +643,8 @@
     const missing=xhs?!available.length:typeof fn!=='function';
     const scope=provider==='baidu'&&tool==='baidu_web_fetch'?'baidu_fetch':provider;
     const ticket=await rpc({op:'begin',task,provider:scope,tool,params,announcement_gap:announcementGap,
+      ...(managedSearch&&!options[boundSource]&&(searchPair(provider,tool)||
+        (task==='sichuan_talent_introduction'&&['web','firecrawl'].includes(provider)&&tool!=='firecrawl_credit_usage'))?{capture_periodic:true}:{}),
       ...(options[boundSource]?{research_scope:options[boundSource]}:{}),
       ...(xhs?{xhs_instances:available,search_id:handle?.searchId,retry_of:options.retryOf,
         wait:options.wait!==false&&!options.retryOf,reuse_depth:true,comment_level:options.level,
@@ -452,6 +654,10 @@
     if(ticket.status!=='running'){
       if(!canRead&&ticket.reason==='needs_live_search')return ticket;
       if(ticket.reason==='cache_only')ticket.reason=missing?'tool_unavailable':!canRead?'needs_live_search':'cache_only';
+      if(ticket.capture_scope && ['cache','stale','recorded'].includes(ticket.status)){
+        ticket.evidence=await research({op:'page',id:ticket.id},ticket.capture_scope);
+        if(ticket.evidence.gap==='no_saved_text')delete ticket.origin;
+      }
       return ticket;
     }
     const newHandles=new Map();
@@ -469,8 +675,18 @@
       const actual=profile?{user_id:args.user_id,tab:'note',xsec_token:handle.profileToken}:
         handle?{...args,...ticket.detail_params,xsec_token:handle.token}:
         ['baidu','tavily'].includes(provider)?{...args,psm_call_id:ticket.id}:args;
-      r=await fn(actual);
-      info=providerError(provider,r)||decode(provider,tool,actual,r,newHandles);
+      const sent=nativeArgs(provider,tool,actual);
+      if(provider==='firecrawl'&&tool==='firecrawl_credit_usage')firecrawlLeft=null;
+      if(provider==='firecrawl'&&tool!=='firecrawl_credit_usage'&&firecrawlLeft!==null)
+        firecrawlLeft=Math.max(0,firecrawlLeft-(args.pages??1));
+      r=await fn(sent);
+      info=providerError(provider,r)||decode(provider,tool,sent,r,newHandles);
+      if(provider==='web'&&['open','click'].includes(tool)){
+        const ref=r?.structuredContent?.ref_id??r?.ref_id;
+        if(/^turn\d+view\d+$/.test(ref))liveRefs.set(ticket.id,ref);
+      }
+      if((provider==='web'&&['find','click','screenshot'].includes(tool))||(provider==='firecrawl'&&args.document))
+        info=followupResult(tool,args,r,info);
     }catch(e){
       const code=e?.error_code??e?.error?.code??e?.status??e?.response?.status??e?.code;
       info=providerError(provider,{isError:true,structuredContent:{code,message:e?.message}})||
@@ -480,9 +696,20 @@
         info.error_code='CONNECT_FAILED';
     }
     const cost=usage(r);
-    const result=await finishRead(ticket,info,cost,xhs&&tool==='get_feed_detail',r,options[boundSource]);
+    const binding=options[boundSource]||ticket.capture_scope;
+    const discovery=searchPair(provider,tool);
+    if(discovery&&binding&&['success','partial'].includes(info.status)){
+      if(!info.searchRows){info.items=[];info.partial=true}
+      if(info.items.some(x=>!publicURL(x.url)||(!x.abstract&&!x.body)||x.summary_truncated))info.partial=true;
+    }
+    const result=await finishRead(ticket,info,cost,xhs&&tool==='get_feed_detail',r,binding,discovery);
     // Never serialize raw responses or the note handles into history or cache.
-    if(!xhs&&options.onLive&&['success','partial'].includes(result.status))options.onLive(r);
+    if(provider==='firecrawl'&&tool==='firecrawl_credit_usage'&&result.status==='success')observeCredit(r);
+    if(!xhs&&options.onLive&&!info.filtered&&['success','partial'].includes(result.status))options.onLive(r);
+    if(ticket.capture_scope && ['success','partial'].includes(result.status)){
+      result.capture_scope=ticket.capture_scope;
+      result.evidence=await research({op:'page',id:result.id},ticket.capture_scope);
+    }
     if(!xhs)return {...result,...cost};
     const routed={...result,preferred:ticket.preferred,route:ticket.route,wait_ms:ticket.wait_ms};
     if(vault&&tool==='search_feeds'&&newHandles.size&&['success','partial'].includes(result.status)){
@@ -556,12 +783,12 @@
   async function research(req,scope){
     if(task==='phd_admissions')throw Error('Use the leased PhD runner');
     const {op,value,hint,name}=req;
+    if(Object.hasOwn(followups,op)||['document','image','profile'].includes(op))return boundAction(req,scope);
     if(op==='source'){
       const {provider,tool,params,onLive}=req;
-      if(!scope||!['state_owned_recruitment','high_match_job_scan','bank_and_cmb_internship',
-          'winter_internship','interview_inbox'].includes(task)||
-          !((provider==='web'&&['search','open'].includes(tool))||
-            (provider==='firecrawl'&&['firecrawl_search','firecrawl_scrape'].includes(tool)))){
+      const supported=(provider==='web'&&['search','open'].includes(tool))||
+                      (provider==='firecrawl'&&['firecrawl_search','firecrawl_scrape'].includes(tool));
+      if(params?.document||!scope||!managedSearch||!(searchPair(provider,tool)||supported)){
         throw Error('Unsupported periodic source');
       }
       const result=await call(provider,tool,params,{[boundSource]:scope,onLive});

@@ -54,7 +54,7 @@ class IsolatedCapture(unittest.TestCase):
 
     def test_fails_closed_before_admission(self):
         for req in (dict(task="high_match_job_scan",op="open",value=URL),
-                    dict(task=TASK,op="open",value=URL),dict(task=TASK,op="extract",value=URL,scope=dict(run="r",subject="s"))):
+                    dict(task=TASK,op="open",value=URL),dict(task=TASK,op="search",value=URL,scope=dict(run="r",subject="s"))):
             with self.assertRaises(ValueError):
                 research.handle(req,self.gate,self.fetch,trial_store=self.local)
         with self.assertRaises(ValueError):

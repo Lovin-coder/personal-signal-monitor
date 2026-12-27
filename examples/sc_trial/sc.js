@@ -22,12 +22,17 @@
     researchFor:(period,subject)=>{
       const ask=m.researchFor(period,subject);
       return input=>{
-        if(!["find","open","page","read","excerpt","verify","context","brief"].includes(input.op))throw Error("not an SC operation");
+        if(input.op==="source"){
+          if(!["web","firecrawl"].includes(input.provider)||!methods[input.provider].includes(input.tool))
+            throw Error("not an SC source");
+        }else if(!["web_find","web_click","pdf_page","document","image","find","open","tavily","extract","page","read","excerpt","verify","context","brief"].includes(input.op))
+          throw Error("not an SC operation");
         return ask(input);
       };
     },
     call:(provider,tool,params,options)=>{
-      if(!Object.hasOwn(methods,provider)||!methods[provider].includes(tool))throw Error("provider outside SC trial");
+      const usage=provider==="firecrawl"&&tool==="firecrawl_credit_usage";
+      if(!usage&&(!Object.hasOwn(methods,provider)||!methods[provider].includes(tool)))throw Error("provider outside SC trial");
       return m.call(provider,tool,params,options);
     },
     status:m.status,policy:m.policy,credit:m.credit

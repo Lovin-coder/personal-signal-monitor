@@ -43,7 +43,9 @@ class ToolPolicyTests(unittest.TestCase):
             self.assertEqual(set(view["tools"]),set(retrieval.TOOLS))
             for provider, tools in retrieval.TOOLS.items():
                 for tool in tools:
-                    self.assertTrue(retrieval.allowed(name, provider, tool))
+                    expected=not (provider=="web" and tool in {"screenshot","find","click"})
+                    self.assertEqual(retrieval.allowed(name, provider, tool),expected)
+                    self.assertEqual(tool in view["tools"][provider],expected)
             for tool in ("post_comment_to_feed","reply_comment_in_feed","list_notifications",
                          "send_message","publish_content","get_my_profile","delete_cookies"):
                 self.assertFalse(retrieval.allowed(name,"xhs",tool))

@@ -19,7 +19,7 @@ def handle(req, db, fetch=None, *, trial_store=None):
     local_db=trial.path if trial else db
     if task not in research_policy.TASKS or task == "phd_admissions":
         raise ValueError("use the registered task runner")
-    if op in ("brief","page","excerpt","verify","read","context"):
+    if op in ("brief","page","excerpt","verify","read","context","image"):
         return lane.local(local_db,task,req)
     scope=research_scope.resolve(task,req.get("scope"),req.get("announcement_gap"))
     if op=="_public_part":

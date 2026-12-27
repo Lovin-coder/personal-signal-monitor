@@ -1,13 +1,36 @@
 """Validate public transport fragments. Only the original gateway may issue a ticket."""
 from contextlib import closing
+from pathlib import Path
 import json
 import re
 import time
 import unicodedata
 
 from . import research_policy, research_scope, search_budget
-from .evidence_store import EvidenceStore
+from .evidence_store import EvidenceStore, encoded, clean
 from .retrieval_safe import clean_url
+
+
+def search_scope(run,req):
+    """Conservative per-query object for the existing m.call path. Never expose the term."""
+    from .retrieval import key_for
+    key=key_for(req["provider"],req["tool"],req.get("params",{}))
+    return dict(run=run,subject="search-"+key[:40])
+
+
+def automatic(path,req):
+    task=req["task"]
+    if task not in research_policy.PERIODIC_TASKS:
+        return None  # SC's private heartbeat binds its own planned slot.
+    state_path=Path(path).parent/"periodic"/task/"state.json"
+    if not state_path.is_file():
+        return None
+    state=json.loads(state_path.read_text("utf8"))
+    current=state.get("current") or {}
+    if (state.get("task")==task and state.get("mode") in ("trial","accepted")
+            and current.get("phase")=="collect"):
+        return search_scope(current["run"],req)
+    return None
 
 
 def public_args(params):
@@ -27,7 +50,59 @@ def public_args(params):
     return check(params)
 
 
-def stage(path,task,scope,req):
+def public_fragment(chunk,task,index):
+    """Only allowlisted and cleaned strings enter the temporary fragment table."""
+    from .retrieval_safe import _search_date
+    data=json.loads(chunk)
+    rows=[]
+    for pos,x in enumerate(data["items"]):
+        if not isinstance(x,dict):
+            raise ValueError("bad search row")
+        url=clean_url(x.get("url"))
+        if re.search(r"/(?:people|profile|users?)/",url,re.I):
+            url=""  # individual profiles are not public source locators for this lane
+        if task in ("state_owned_recruitment","high_match_job_scan","sichuan_talent_introduction") and search_budget.community_url(url):
+            raise ValueError("community result disabled")
+        ordinal=x.get("ordinal",pos if index==0 else None)
+        if type(ordinal)!=int or not 0<=ordinal<10000:
+            raise ValueError("bad result position")
+        row=dict(ordinal=ordinal,url=url,summary_truncated=bool(x.get("summary_truncated")))
+        for k in ("title","summary","body"):
+            text=x.get(k,"")
+            if not isinstance(text,str):
+                raise ValueError("bad field")
+            # Preserve spacing at a transport boundary. Re-normalize the joined version once.
+            row[k]=(" " if text[:1].isspace() else "")+clean(text)+(" " if text[-1:].isspace() else "")
+        for k in ("published_at","created_at","edited_at","date"):
+            if k in x:
+                row[k]=_search_date(x[k])
+        rows.append(row)
+    size=data.get("tool_bytes")
+    return encoded(dict(items=rows,partial=bool(data.get("partial")),tool_bytes=size if type(size)==int else None))
+
+
+def join_search(pieces):
+    rows=[]
+    partial=False
+    size=None
+    for raw in pieces:
+        packet=json.loads(raw)
+        partial |= packet["partial"]
+        if packet["tool_bytes"] is not None:
+            size=packet["tool_bytes"]
+        for row in packet["items"]:
+            n=row.pop("ordinal")
+            if n==len(rows):
+                rows.append(row)
+            elif n==len(rows)-1:
+                for field in ("title","summary","body"):
+                    rows[n][field]+=row[field]
+            else:
+                raise ValueError("out of sequence")
+    return dict(items=rows,partial=partial,tool_bytes=size)
+
+
+def stage(path,task,scope,req,*,observe=None):
     """A partial transport never becomes a readable observation, even after a restart."""
     cid,index,total,chunk=req["id"],req["part"],req["total"],req["chunk"]
     if not (scope and type(index)==type(total)==int and 0<=index<total<=512 and
@@ -41,8 +116,12 @@ def stage(path,task,scope,req):
         kind=research_policy.periodic_source(task,*row)
         if not kind:
             raise ValueError("ineligible source")
+        search=research_policy.bound_search(task,*row)
+        if search:
+            chunk=public_fragment(chunk,task,index)
     with closing(store.connect(True)) as db, db:
         db.execute("BEGIN IMMEDIATE")
+        key=db.execute("SELECT cache_key FROM calls WHERE id=? AND task=?",(cid,task)).fetchone()[0]
         if not db.execute("SELECT 1 FROM calls WHERE task=? AND id=? AND status='running' AND expires>?",
                           (task,cid,time.time())).fetchone():
             raise ValueError("unconfirmed capture")
@@ -56,14 +135,22 @@ def stage(path,task,scope,req):
         db.execute("INSERT INTO periodic_parts VALUES(?,?,?,?)",(cid,index,total,chunk))
         if index+1<total:
             return {"next":index+1}
-        data="".join(r[0] for r in db.execute("SELECT body FROM periodic_parts WHERE id=? ORDER BY part",(cid,)))
+        pieces=[r[0] for r in db.execute("SELECT body FROM periodic_parts WHERE id=? ORDER BY part",(cid,))]
         db.execute("DELETE FROM periodic_parts WHERE id=?",(cid,))
-    payload=json.loads(data)
+    payload=join_search(pieces) if search else json.loads("".join(pieces))
     rows=payload["items"]
+    if search:
+        stored=store.put(cid,rows,kind="search",partial=payload["partial"],ticket=True,
+                         tool_bytes=payload["tool_bytes"],search_origin=tuple(row))
+        return {"stored":len(stored)}
     if not isinstance(rows,list) or len(rows)>80 or any(
-            not clean_url(r.get("url")) or (task in ("state_owned_recruitment","high_match_job_scan")
+            not clean_url(r.get("url")) or (task in ("sichuan_talent_introduction","state_owned_recruitment","high_match_job_scan")
                 and search_budget.community_url(r["url"])) for r in rows):
         raise ValueError("invalid public result")
-    ids=store.put(cid,rows,kind=kind,partial=bool(payload.get("partial")),ticket=True,
+    from .bound_actions import prepare
+    pixels=prepare(task,row[1],key,payload)
+    ids=store.put(cid,rows,kind=kind,partial=bool(payload.get("partial")),ticket=True,pixels=pixels,parent=(payload.get("action") or {}).get("parent"),
                   tool_bytes=payload.get("tool_bytes"))
+    if observe and not pixels and kind=="web" and len(rows)==1 and not payload.get("partial"):
+        observe(rows[0])
     return {"stored":len(ids)}

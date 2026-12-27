@@ -112,7 +112,9 @@ def comparison(store, scope, cid, state, tool):
     """Compare snapshots, not conclusions. Never use a later observation or a different read depth."""
     if state in ("cache","stale"):
         return {"state":state}
-    if tool in ("search_feeds","baidu_web_search","tavily_search","search","firecrawl_search"):
+    if tool in ("find","screenshot"):return {"state":"incomplete" if state!="success" else "visual_only" if tool=="screenshot" else "fragment"}
+    if tool in ("user_profile","search_feeds","baidu_web_search","tavily_search","search","firecrawl_search",
+                "bailian_web_search","zhihu_search","global_search"):
         return {"state":"discovery" if state=="success" else "incomplete"}
     if state!="success":
         return {"state":"incomplete"}

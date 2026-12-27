@@ -153,6 +153,15 @@ def delta(db, task, note, payload, stamp, live):
     return result
 
 
+def scoped_payload(task,data):
+    """A shared cache hit must not grant an announcement task community search results."""
+    if task in ANNOUNCEMENT_TASKS:
+        items=[r for r in data.get("items",[]) if not search_budget.community_url(r.get("url",""))]
+        if len(items)!=len(data.get("items",[])):
+            return dict(data,items=items,partial=True)
+    return data
+
+
 def acquire(db, req, clock, *, checked=False, waiter=None):
     task, provider, tool = req["task"], req["provider"], req["tool"]
     args = req.get("params", {})
@@ -174,14 +183,16 @@ def acquire(db, req, clock, *, checked=False, waiter=None):
         require(re.fullmatch("[0-9a-fA-F]{24}", note), "需要公开笔记编号")
     key = key_for(provider, tool, args)
     binding = research_scope.resolve(task, req.get("research_scope"), req.get("announcement_gap"))
+    from . import bound_actions
+    bound_actions.authorize(db,req,binding)
     if binding:
-        require((provider, tool) in policy.EVIDENCE_OPS.values() or
+        require((provider,tool)==("xhs","user_profile") or (provider, tool) in policy.EVIDENCE_OPS.values() or
                 policy.periodic_source(task,provider,tool), "不支持的取证操作")
         if task=="interview_inbox":
             from .periodic_capture import public_args
             require(public_args(args),"仅接受脱敏公开备考问题")
         prior = research_scope.previous_attempt(db, binding, req, key)
-        if not prior and task in policy.PERIODIC_TASKS and db.execute(
+        if not prior and task in policy.SEARCH_TASKS and db.execute(
                 """SELECT 1 FROM calls WHERE task=? AND cache_key=?
                    AND (status='unknown' OR (status='running' AND expires<=?)) LIMIT 1""",
                 (task,key,clock.timestamp())).fetchone():
@@ -289,6 +300,8 @@ def acquire(db, req, clock, *, checked=False, waiter=None):
     if state in ("busy","blocked") and hit:
         state = "stale"
     cid = uuid4().hex
+    if state=="running" and provider=="firecrawl" and not bound_actions.reserve_page(db,req,cid):
+        state,reason="blocked","period_page_limit"
     out = dict(id=cid, status=state, reason=reason, **extra)
     if state in ("cache","stale"):
         out.update(fetched=hit["fetched"], origin=hit["origin"])
@@ -296,7 +309,7 @@ def acquire(db, req, clock, *, checked=False, waiter=None):
         # to the source. Do not advance the caller's cursor for invisible material.
         visible = not binding or research_scope.owns(db,binding,hit["origin"],cache_source=True)
         if visible:
-            data = json.loads(hit["data"])
+            data = scoped_payload(task,json.loads(hit["data"]))
             out["payload"] = data
         if visible and state == "cache":
             out["delta"] = delta(db, task, note, data, stamp, False)
@@ -350,7 +363,7 @@ def finish(db, req, clock):
     if row["expires"] <= now:
         status = "unknown"
     if status in OK:
-        data = safe_payload(req.get("payload", {}))
+        data = scoped_payload(row["task"],safe_payload(req.get("payload", {})))
         if status=="partial":
             data["partial"] = True
         if row["note"]:
@@ -453,7 +466,11 @@ def execute(db, req, clock, *, checked=False, waiter=None):
         return note_watch.configure(db,req["task"],req["note"],req["priority"],
                                     req["reason"],req["depth"],clock)
     if op == "begin":
-        return acquire(db,req,clock,checked=checked,waiter=waiter)
+        result=acquire(db,req,clock,checked=checked,waiter=waiter)
+        if (req.get("capture_periodic") and req.get("research_scope") and
+                policy.bound_search(req["task"],req["provider"],req["tool"]) and result.get("id")):
+            result["capture_scope"]=req["research_scope"]
+        return result
     if op=="xhs_chunk":
         return xhs_comments.append(db,req,clock.timestamp())
     if op == "search_claim":
@@ -533,6 +550,14 @@ def dispatch(req, path=DB, clock=None):
         reason = policy.skip_reason(task, provider, tool, params, req.get("announcement_gap"))
         if reason:
             return {"status":"skipped", "reason":reason}
+        if policy.bound_search(task,provider,tool):
+            from .periodic_capture import automatic, public_args
+            if task=="interview_inbox":
+                require(public_args(params),"仅接受脱敏公开备考问题")
+            if req.get("capture_periodic") and not req.get("research_scope"):
+                scope=automatic(path,req)
+                if scope:
+                    req=dict(req,research_scope=scope)
         if provider == "xhs" and tool == "user_profile":
             require(params.get("tab","note") == "note", "仅允许作者公开笔记")
     path.parent.mkdir(parents=True,exist_ok=True)

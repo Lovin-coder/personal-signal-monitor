@@ -15,7 +15,7 @@ def archive(db, task, req):
         raise ValueError("unregistered task")
     store=EvidenceStore(db,task)
     return store.put(req["id"],req["items"],req.get("comments",[]),kind=req["kind"],
-                     partial=req.get("partial",False),tool_bytes=req.get("tool_bytes"),ticket=True)
+                     partial=req.get("partial",False),tool_bytes=req.get("tool_bytes"),ticket=True,source_note=req.get("source_note"))
 
 
 def public(db, task, op, value, fetch, *, scope=None, gap=None, trial=None):
@@ -40,7 +40,7 @@ def public(db, task, op, value, fetch, *, scope=None, gap=None, trial=None):
             raise ValueError("invalid claim")
         if trial:
             trial.sync(cid,claimed=True)
-        data=fetch(provider,tool,params)
+        data=retrieval.scoped_payload(task,fetch(provider,tool,params))
         archive(trial.path if trial else db,task,dict(id=cid,items=data["items"],kind="web" if op in ("open","extract") else "search",
                         partial=data.get("partial",False),tool_bytes=data.get("tool_bytes",len(encoded(data).encode()))))
         end.update(status="partial" if data.get("partial") else "success",payload=data)
@@ -169,10 +169,20 @@ def local(db, task, req):
             panel["comparison"]=research_scope.comparison(store,scope,call_id,row["status"],row["tool"])
         if panel.get("total")==0:
             panel["gap"]=("empty_search" if row["source_status"]=="success"
-                          and row["tool"] in ("search_feeds","tavily_search","baidu_web_search","search","firecrawl_search")
+                          and row["tool"] in ("search_feeds","tavily_search","baidu_web_search","search","user_profile","firecrawl_search",
+                                              "bailian_web_search","zhihu_search","global_search")
                           else "incomplete_result")
+        if row["tool"] in ("find","click","screenshot","user_profile"):
+            lineage=store.parent(origin)
+            if lineage:panel["parent"]=lineage
         return {**out, **panel}
     index={r["evidence_id"]:r for r in store.refs(origin)}
+    if op=="image":
+        if row["tool"]!="screenshot" or out["history_only"] or row["source_status"]!="success":
+            raise ValueError("no confirmed visual")
+        return dict(out,**cm.image(index,req["key"],page))
+    if row["tool"]=="screenshot" and op in ("verify","excerpt"):
+        raise ValueError("visual evidence has no verified text")
     if op=="verify":
         citation=cm.expand_ref(index,req["ref"])
         if citation["evidence_id"] not in index or out["history_only"]:

@@ -18,7 +18,12 @@ def search_candidate(doc, *, hint="", limit=220):
     for key in ("author", "date"):
         if doc[key]:
             candidate[key] = doc[key][:40]
-    body = doc["text"]
+    if "tool" in doc:
+        candidate.update(tool=doc["tool"],level=doc["coverage"]["level"],
+                         missing=doc["coverage"]["missing"],partial=doc["coverage"]["partial"])
+        if "date_kind" in doc:
+            candidate["date_kind"]=doc["date_kind"]
+    body = doc.get("summary") or doc["text"]
     if body.startswith(title):
         body = body[len(title):].strip()
     if body:
@@ -112,7 +117,8 @@ class ContextManager:
             raise ValueError("outside candidate page")
         output=[]
         for x in ranked[start:start+size]:
-            item={k:x[k] for k in ("title","author","date","id","url","summary") if x.get(k)}
+            item={k:x[k] for k in ("title","author","date","id","url","summary","tool","level","date_kind","missing","partial")
+                  if x.get(k)}
             item["key"]=keys[x["evidence_id"]]
             output.append(item)
         return dict(candidates=output,total=len(ranked),duplicates=len(rows)-len(ranked),
@@ -125,6 +131,8 @@ class ContextManager:
         if page<1 or not 1<=size<=10:
             raise ValueError("invalid excerpt page")
         fields=[("text",doc["text"]),("title",doc["title"])]
+        if doc.get("summary") and doc["summary"]!=doc["text"]:
+            fields.append(("summary",doc["summary"]))
         fields.extend((f"comments/{i}",c["text"]) for i,c in enumerate(doc["comments"]))
         words=list(dict.fromkeys(match.split()))
         hits=[]
@@ -147,7 +155,7 @@ class ContextManager:
             raise ValueError("outside excerpt page")
         result=[]
         for field,left,right in hits[start:start+size]:
-            raw=doc[field] if field in ("text","title") else doc["comments"][int(field[9:])]["text"]
+            raw=doc[field] if field in ("text","title","summary") else doc["comments"][int(field[9:])]["text"]
             row=dict(ref=f"{key}:{field}:{left}:{right}",quote=raw[left:right])
             if field.startswith("comments/"):
                 comment=doc["comments"][int(field[9:])]
@@ -162,7 +170,7 @@ class ContextManager:
         if isinstance(ref,dict):
             return ref
         if not isinstance(ref,str) or not re.fullmatch(
-                r"ev_[a-f0-9]{12,64}:(?:title|text|comments/[0-9]{1,8}):[0-9]{1,9}:[0-9]{1,9}",ref):
+                r"ev_[a-f0-9]{12,64}:(?:title|text|summary|comments/[0-9]{1,8}):[0-9]{1,9}:[0-9]{1,9}",ref):
             raise ValueError("invalid compact reference")
         key,field,start,end=ref.split(":")
         return self.read(self.resolve(index,key),field=field,start=int(start),end=int(end))
@@ -173,7 +181,7 @@ class ContextManager:
 
     @staticmethod
     def _slice(doc, *, field, start, end, page=None, size=10, full=False):
-        header={k:v for k,v in doc.items() if k not in ("text","comments")}
+        header={k:v for k,v in doc.items() if k not in ("text","comments","summary")}
         if full:
             return doc
         if page is not None:
@@ -184,7 +192,7 @@ class ContextManager:
                 raise ValueError("outside comments")
             return dict(header,page=page,comments=[dict(c,field=f"comments/{pos+i}")
                        for i,c in enumerate(doc["comments"][pos:pos+size])])
-        if field in ("title","text"):
+        if field in ("title","text") or field=="summary" and "summary" in doc:
             text=doc[field]
         elif isinstance(field,str) and field.startswith("comments/") and field[9:].isdigit():
             index=int(field[9:])
@@ -247,8 +255,18 @@ class ContextManager:
         if page != 1:
             raise ValueError("use excerpt for document pages")
         return {"documents":[{"key":keys[d["evidence_id"]], "title":d["title"][:90],
-                               "url":d["url"], "version":d["version"], "coverage":d["coverage"]}
+                               "url":d["url"], "version":d["version"], "coverage":d["coverage"],
+                               **({"links":d["links"]} if d.get("links") else {})}
                               for _,d in docs]}
+
+    def image(self,index,key,page):
+        from base64 import b64encode
+        doc,png=self.store.image(self.resolve(index,key))
+        start=(page-1)*72000
+        if not 0<=start<len(png):raise ValueError("outside image")
+        return dict(key=key,version=doc["version"],url=doc["url"],coverage=doc["coverage"],
+                    chunk=b64encode(png[start:start+72000]).decode("ascii"),
+                    next_page=page+1 if start+72000<len(png) else None)
 
     def observe_usage(self,turn,*,input_tokens=None,cached_tokens=None,output_tokens=None,model_calls=None):
         self.store.usage(turn,"model",input_tokens=input_tokens,cached_tokens=cached_tokens,

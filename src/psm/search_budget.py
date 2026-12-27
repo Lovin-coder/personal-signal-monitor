@@ -37,7 +37,7 @@ def _int(value, lower, upper):
 
 def community_url(value):
     try:
-        host = (urlsplit(value if '://' in value else 'https://'+value).hostname or '').lower()
+        host = (urlsplit(value if '://' in value else 'https://'+value).hostname or '').lower().rstrip('.')
     except (TypeError, ValueError):
         return False
     return any(host == name or host.endswith('.'+name) for name in ('zhihu.com','xiaohongshu.com','xhslink.com'))

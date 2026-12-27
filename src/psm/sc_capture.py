@@ -11,7 +11,7 @@ from .sc_jobs import TASK
 class Trial:
     def __init__(self, gateway, path, req):
         self.scope = research_scope.resolve(TASK, req.get("scope"))
-        allowed = {"find","open","context","brief","page","read","excerpt","verify"}
+        allowed = {*research_policy.EVIDENCE_WEB,"context","brief","page","read","excerpt","verify","image","_bailian","_source"}
         if (req["task"] != TASK or not self.scope or req["op"] not in allowed
                 or req.get("announcement_gap")):
             raise ValueError("SC trial requires a bound public request")
@@ -20,13 +20,21 @@ class Trial:
                 or (self.path.exists() and self.gateway.exists() and self.path.samefile(self.gateway))):
             raise ValueError("trial store must be separate")
         self.op = req["op"]
+        if self.op=="_source":
+            self.pair=(req["provider"],req["tool"])
+            if self.pair not in research_policy.PERIODIC_SOURCES or not research_policy.periodic_source(TASK,*self.pair):
+                raise ValueError("unsupported SC source")
+        elif self.op=="_bailian":
+            self.pair=("bailian","bailian_web_search")
+        else:
+            self.pair=research_policy.EVIDENCE_WEB.get(self.op)
         identity = digest(str(self.gateway.resolve()))
         if self.path.exists():
             with closing(EvidenceStore(self.path,TASK).connect()) as db:
                 if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sc_trial'").fetchone() or not db.execute(
                         "SELECT 1 FROM sc_trial WHERE gateway=?", (identity,)).fetchone():
                     raise ValueError("not this gateway's trial store")
-        elif self.op in ("open","find"):
+        elif self.pair:
             # Reserve only a new, named output file before any real admission.
             self.path.touch(exist_ok=False)
             with closing(sqlite3.connect(self.path)) as db, db:
@@ -36,7 +44,9 @@ class Trial:
 
     def sync(self, cid, *, claimed=False):
         """Mirror one authorized receipt, with no cached payload, quota or lease transfer."""
-        provider,tool = research_policy.EVIDENCE_WEB[self.op]
+        if not self.pair:
+            raise ValueError("local reads cannot authorize capture")
+        provider,tool = self.pair
         with closing(EvidenceStore(self.gateway,TASK).connect()) as source:
             source.execute("BEGIN")
             if not research_scope.owns(source,self.scope,cid):

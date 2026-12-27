@@ -1,4 +1,4 @@
-"""Task-scoped immutable public text. This module never fetches a source."""
+"""Task-scoped immutable public text and confirmed public PDF pages. This module never fetches a source."""
 import hashlib
 import json
 import re
@@ -87,6 +87,33 @@ def normalize(row, comments, partial, kind):
                 text=body, comments=items, coverage=coverage)
 
 
+def discovery(row,partial,origin):
+    """Search text is a provider excerpt, not proof of reading an original."""
+    from .research_policy import SEARCH_PAIRS
+    if origin not in SEARCH_PAIRS:
+        raise ValueError("unrecognized origin")
+    url=safe.clean_url(row.get("url"))
+    title=clean(row.get("title"))
+    summary=clean(row.get("summary"))
+    body=clean(row.get("body"))
+    dates={}
+    for field,kind in (*safe._SEARCH_DATES,("date","unspecified")):
+        value=safe._search_date(row.get(field))
+        if value:
+            if field!="date":
+                dates[field]=value
+            if "date" not in dates:
+                dates.update(date=value,date_kind=kind)
+    dates.setdefault("date","")
+    missing=[k for k,v in (("url",url),("title",title),("date",dates["date"]),("summary",summary)) if not v]
+    mode="returned_text" if body else "summary_only" if summary else "metadata_only"
+    cov=dict(kind="search",original_read=False,level=mode,missing=missing,body_available=bool(body),
+             partial=bool(partial or row.get("summary_truncated") or not url or not (body or summary)),
+             visible=0,replies=0,reported=None)
+    return dict(provider=origin[0],tool=origin[1],id="",author="",comments=[],url=url,title=title,
+                summary=summary,text=body or summary,coverage=cov,**dates)
+
+
 class EvidenceStore:
     def __init__(self, path, scope):
         if not re.fullmatch(r"[a-z][a-z0-9_]{1,63}",scope):
@@ -103,26 +130,53 @@ class EvidenceStore:
         db.execute("PRAGMA foreign_keys=ON")
         return db
 
-    def put(self, call_id, rows, comments=(), *, kind, partial=False, tool_bytes=None, ticket=False):
+    def put(self, call_id, rows, comments=(), *, kind, partial=False, tool_bytes=None, ticket=False, search_origin=None, pixels=None, parent=None, source_note=None):
         """Save an observation once. A new observation of A after A→B is version 3."""
         if not isinstance(call_id,str) or not safe._id(call_id) or kind not in ("detail","search","web"):
             raise ValueError("invalid observation")
         if kind=="detail" and len(rows)!=1 or comments and kind!="detail":
             raise ValueError("ambiguous parent")
-        docs=[normalize(row,comments,partial,kind) for row in rows]
+        if search_origin and (not ticket or kind!="search" or comments):
+            raise ValueError("invalid discovery ticket")
+        docs=[discovery(row,partial,search_origin) if search_origin else normalize(row,comments,partial,kind)
+              for row in rows]
         with closing(self.connect(True)) as db, db:
             db.executescript(SCHEMA)
             db.execute("BEGIN IMMEDIATE")
             if ticket:
                 live=db.execute("SELECT * FROM calls WHERE id=? AND task=? AND status='running' AND expires>?",
                                 (call_id,self.scope,time.time())).fetchone()
-                allowed={"detail":{"get_feed_detail"},"search":{"search_feeds","baidu_web_search","tavily_search"},
+                allowed={"detail":{"get_feed_detail"},"search":{"search_feeds","user_profile","baidu_web_search","tavily_search"},
                          "web":{"baidu_web_fetch","tavily_extract"}}
                 from .research_policy import periodic_source
+                if search_origin and (not live or search_origin!=(live["provider"],live["tool"])):
+                    raise ValueError("wrong discovery origin")
                 if not live or (live["tool"] not in allowed[kind] and
                         periodic_source(self.scope,live["provider"],live["tool"])!=kind) or (live["note"] and
                         (not docs or docs[0]["id"]!=live["note"])):
                     raise ValueError("invalid live ticket")
+                if live["tool"]=="user_profile":
+                    record=db.execute("SELECT search_id FROM xhs_routes WHERE call_id=?",(call_id,)).fetchone()
+                    if not record or not record[0] or not re.fullmatch("[a-f0-9]{24}",source_note or "",re.I):
+                        raise ValueError("missing source note")
+                    parent=record[0]
+                    source=db.execute("""SELECT 1 FROM ev_calls c JOIN ev_versions v ON c.scope=v.scope AND c.eid=v.eid
+                        WHERE c.scope=? AND c.call_id=? AND json_extract(v.document,'$.id')=?""",
+                        (self.scope,parent,source_note)).fetchone()
+                    if not source:raise ValueError("unrelated source note")
+                    for doc in docs:
+                        doc["coverage"].update(operation="profile",original_read=False)
+                if live["tool"]=="screenshot" and docs and not pixels:
+                    raise ValueError("missing image")
+                if kind=="web":
+                    for doc,row in zip(docs,rows):
+                        if row.get("_links"):doc["links"]=row["_links"]
+                        if row.get("_view"):doc["coverage"].update(row["_view"])
+            if parent:
+                if not ticket:raise ValueError("unbound parent")
+                db.execute("""CREATE TABLE IF NOT EXISTS ev_parents(
+                    scope TEXT,call_id TEXT,parent TEXT,source_note TEXT,PRIMARY KEY(scope,call_id))""")
+                db.execute("INSERT OR IGNORE INTO ev_parents VALUES(?,?,?,?)",(self.scope,call_id,parent,source_note))
             previous=db.execute("SELECT eid FROM ev_calls WHERE scope=? AND call_id=? ORDER BY ordinal",
                                 (self.scope,call_id)).fetchall()
             if previous or self._capture_count(db, call_id) is not None:
@@ -132,7 +186,11 @@ class EvidenceStore:
                 return [r[0] for r in previous]
             ids=[]
             for i,doc in enumerate(docs):
-                source=digest(encoded([self.scope,kind,doc["url"]]))
+                source=digest(encoded([self.scope,kind,doc["url"]])) if not search_origin else digest(
+                    encoded([self.scope,kind,search_origin,doc["url"] or digest(encoded(doc))]))
+                view=doc["coverage"]
+                if view.get("operation") in ("screenshot","find","document","profile"):
+                    source=digest(encoded([source,view["operation"],view.get("page"),view.get("page_limit")]))
                 data=encoded(doc)
                 sha=digest(data)
                 old=db.execute("SELECT eid,version,digest FROM ev_versions WHERE scope=? AND source=? "
@@ -146,6 +204,12 @@ class EvidenceStore:
                                (self.scope,eid,source,v,sha,data,time.time()))
                 db.execute("INSERT INTO ev_calls VALUES(?,?,?,?,?,?)",
                            (self.scope,call_id,i,eid,f"items[{i}]",time.time()))
+                if pixels:
+                    if not ticket or live["tool"]!="screenshot" or hashlib.sha256(pixels).hexdigest()!=view["sha256"]:
+                        raise ValueError("visual receipt mismatch")
+                    db.execute("""CREATE TABLE IF NOT EXISTS ev_page_images(
+                        scope TEXT, eid TEXT, png BLOB NOT NULL, PRIMARY KEY(scope,eid))""")
+                    db.execute("INSERT OR IGNORE INTO ev_page_images VALUES(?,?,?)",(self.scope,eid,pixels))
                 ids.append(eid)
             self._metric(db,call_id,"capture",dict(tool_bytes=tool_bytes,item_count=len(ids)))
         return ids
@@ -183,7 +247,8 @@ class EvidenceStore:
             raise LookupError("missing evidence or version")
         return self._decode(row)
 
-    def _decode(self, row):
+    @staticmethod
+    def _decode(row):
         if digest(row["document"])!=row["digest"] or row["eid"]!="ev_"+digest(encoded(
                 [row["source"],row["version"],row["digest"]])):
             raise ValueError("evidence integrity error")
@@ -197,6 +262,22 @@ class EvidenceStore:
             if not db.execute("SELECT 1 FROM sqlite_master WHERE name='ev_versions'").fetchone():
                 raise LookupError("no evidence")
             return self._get(db,eid,version)
+
+    def parent(self,cid):
+        with closing(self.connect()) as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE name='ev_parents'").fetchone():return None
+            row=db.execute("SELECT parent,source_note FROM ev_parents WHERE scope=? AND call_id=?",(self.scope,cid)).fetchone()
+            if row:return dict(id=row[0],**({"note":row[1]} if row[1] else {}))
+
+    def image(self,eid):
+        doc=self.read(eid)
+        cov=doc["coverage"]
+        if not cov.get("visual_only"):raise ValueError("not visual evidence")
+        with closing(self.connect()) as db:
+            row=db.execute("SELECT png FROM ev_page_images WHERE scope=? AND eid=?",(self.scope,eid)).fetchone()
+        if not row or hashlib.sha256(row[0]).hexdigest()!=cov["sha256"]:
+            raise ValueError("visual integrity error")
+        return doc,row[0]
 
     def refs(self,call_id):
         with closing(self.connect()) as db:
