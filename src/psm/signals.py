@@ -116,6 +116,12 @@ def normalize(item, task):
     key = unicodedata.normalize("NFKC",field(item,"key",True)).strip()
     source = field(item,"source") or "report"
     require(source in {"official","report"}, "source 应为 official 或 report")
+    if "clear_deadline" in item:
+        require(item["clear_deadline"] is True and task=="sichuan_talent_introduction"
+                and kind=="job" and source=="official" and not item.get("deadline")
+                and field(item,"change") and isinstance(item.get("details"),dict)
+                and item["details"].get("application_period")=="额满即止",
+                "仅经核实的四川岗位期限更正可撤销原截止")
     # A post may be locatable by platform, title and date even without a public URL.
     link=field(item,"url")
     locator=field(item,"locator")
@@ -129,7 +135,7 @@ def normalize(item, task):
                 deadline=timestamp(item["deadline"],deadline=True) if item.get("deadline") else None,
                 change=field(item,"change"))
 
-def observe(db, run_id, item, now):
+def observe(db, run_id, item, now, *, clear_deadline=False):
     """Preserve evidence even when it cannot advance the current public view."""
     obj = item["object_id"]
     digest = hashlib.sha256(json.dumps(item,sort_keys=True).encode()).hexdigest()
@@ -158,7 +164,7 @@ def observe(db, run_id, item, now):
             return 1
         if upgraded:
             reason = "官方升级"
-        elif due and due!=old["valid_until"]:
+        elif (due and due!=old["valid_until"]) or (clear_deadline and old["valid_until"]):
             reason = "截止变化"
         elif item["change"] and item["change"]!=old["revision"]:
             reason = "实质更新"
@@ -171,7 +177,8 @@ def observe(db, run_id, item, now):
             reason = "评论修订" if prev else "新增评论"
         else:
             return 1
-        due = due or old["valid_until"]
+        if not clear_deadline:
+            due = due or old["valid_until"]
 
     revision = item["change"] or (old["revision"] if old else "")
     db.execute("INSERT OR REPLACE INTO current VALUES (?,?,?,?)",(obj,eid,due,revision))
@@ -217,7 +224,7 @@ def ingest(db, scan, now):
                     continue
             db.execute("INSERT INTO watch_receipts VALUES(?,?,?,?,?)",
                        (ticket,task,match[1],item["object_id"],run))
-        added += observe(db,run,item,now)
+        added += observe(db,run,item,now,clear_deadline=raw.get("clear_deadline",False))
     alerts = db.execute("""SELECT COUNT(*) FROM alerts a JOIN evidence e ON e.id=a.evidence_id
                            WHERE e.first_run=? AND a.state='pending'""", (run,)).fetchone()[0]
     result = {"failed":"failed","partial":"partial_success"}.get(status,"new_evidence" if added else "no_update")

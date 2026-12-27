@@ -2,13 +2,12 @@
 from contextlib import closing
 import re
 
-from . import retrieval, research_policy
+from . import retrieval, research_policy, research_scope
 from .context_manager import ContextManager, search_candidate
 from .evidence_store import EvidenceStore, clean, encoded
 from .retrieval_safe import clean_url
 
-WEB = {"find":("baidu","baidu_web_search"), "open":("baidu_fetch","baidu_web_fetch"),
-       "tavily":("tavily","tavily_search"), "extract":("tavily","tavily_extract")}
+WEB = research_policy.EVIDENCE_WEB
 
 
 def archive(db, task, req):
@@ -19,7 +18,7 @@ def archive(db, task, req):
                      partial=req.get("partial",False),tool_bytes=req.get("tool_bytes"),ticket=True)
 
 
-def public(db, task, op, value, fetch):
+def public(db, task, op, value, fetch, *, scope=None, gap=None):
     provider,tool=WEB[op]
     params={"query":value} if op in ("find","tavily") else (
         {"urls":[value]} if op=="extract" else {"url":value})
@@ -27,7 +26,8 @@ def public(db, task, op, value, fetch):
         raise ValueError("invalid public URL")
     if op in ("find","tavily") and (not isinstance(value,str) or not value or clean(value)!=value):
         raise ValueError("public search terms only")
-    ticket=retrieval.dispatch(dict(op="begin",task=task,provider=provider,tool=tool,params=params),db)
+    ticket=retrieval.dispatch(dict(op="begin",task=task,provider=provider,tool=tool,params=params,
+                                   research_scope=scope,announcement_gap=gap),db)
     if ticket["status"]!="running":
         return ticket
     cid=ticket["id"]
@@ -72,11 +72,14 @@ def view(db, task, result, hint=""):
     return out
 
 
-def _binding(store, call_id, gap):
+def _binding(store, call_id, gap, scope):
     """Resolve authorization and origin from the ledger, never from a supplied cache key."""
     if not isinstance(call_id, str) or not re.fullmatch("[0-9a-f]{32}", call_id):
         raise ValueError("invalid receipt")
     with closing(store.connect()) as conn:
+        conn.execute("BEGIN")
+        if not research_scope.owns(conn,scope,call_id):
+            raise ValueError("foreign research receipt")
         row = conn.execute("""SELECT c.status, c.provider, c.tool, s.id AS source_id,
                     s.status AS source_status, s.finished
             FROM calls c LEFT JOIN calls s ON s.id=coalesce(c.origin,c.id)
@@ -88,6 +91,8 @@ def _binding(store, call_id, gap):
                                ON src.call_id=s.id AND src.family=hit.family
                                WHERE hit.call_id=c.id AND hit.reused=1)))
             WHERE c.id=? AND c.task=?""", (call_id,store.scope)).fetchone()
+        if row and row["source_id"] and not research_scope.owns(conn,scope,row["source_id"],cache_source=True):
+            row=dict(row,source_id=None,source_status=None,finished=None)
     if not row or row["status"] not in ("success","partial","cache","stale"):
         raise ValueError("unconfirmed or foreign receipt")
     if not research_policy.allowed(store.scope,row["provider"],row["tool"]):
@@ -109,7 +114,11 @@ def brief(db, task, req):
     if type(page) is not int or page < 1 or (page-1)*6 >= len(ids):
         raise ValueError("outside receipt page")
     placeholders = ",".join("?" for _ in ids)
+    scope=research_scope.resolve(task,req.get("scope"),req.get("announcement_gap"))
     with closing(EvidenceStore(db,task).connect()) as conn:
+        conn.execute("BEGIN")
+        if any(not research_scope.owns(conn,scope,cid) for cid in ids):
+            raise ValueError("foreign research receipt")
         rows = {r["id"]:r for r in conn.execute(f"""SELECT id,tool,provider,status,finished
             FROM calls WHERE task=? AND id IN ({placeholders})""", (task,*ids))}
     if len(rows)!=len(ids):
@@ -131,9 +140,12 @@ def local(db, task, req):
     if req["op"]=="brief":
         return brief(db, task, req)
     store = EvidenceStore(db,task)
+    scope=research_scope.resolve(task,req.get("scope"),req.get("announcement_gap"))
+    if req["op"]=="context":
+        return research_scope.context(store,scope,req.get("page",1))
     cm = ContextManager(store)
     call_id, op = req["id"], req["op"]
-    row = _binding(store,call_id,req.get("announcement_gap"))
+    row = _binding(store,call_id,req.get("announcement_gap"),scope)
     origin = row["source_id"]
     out = dict(id=call_id, status=row["status"], source_status=row["source_status"],
                tool=row["tool"], observed_at=row["finished"], history_only=row["status"]=="stale")
@@ -144,6 +156,8 @@ def local(db, task, req):
         raise ValueError("invalid page")
     if op=="page":
         panel=cm.call_page(origin, name=req.get("name",""), hint=req.get("hint",""), page=page)
+        if scope and scope.mode=="periodic" and not panel.get("gap"):
+            panel["comparison"]=research_scope.comparison(store,scope,call_id,row["status"],row["tool"])
         if panel.get("total")==0:
             panel["gap"]=("empty_search" if row["source_status"]=="success"
                           and row["tool"] in ("search_feeds","tavily_search","baidu_web_search")
@@ -176,8 +190,10 @@ def project(db, task, result, options):
             out[name]=result[name]
     if result.get("status") not in ("success","partial","cache","stale"):
         return out
-    out.update(local(db,task,dict(op="page",id=out["id"],name=options.get("name",""),
+    out.update(local(db,task,dict(op="page",id=out["id"],scope=options.get("scope"),name=options.get("name",""),
                                   hint=options.get("hint",""),announcement_gap=options.get("announcement_gap"))))
+    if out.get("gap")=="no_saved_text" and options.get("scope"):
+        out.pop("origin",None)
     EvidenceStore(db,task).usage(out["id"],"project",legacy_bytes=out["legacy_bytes"],
-        view_bytes=len(encoded(out).encode()),cache_hit=int(bool(out.get("origin"))))
+        view_bytes=len(encoded(out).encode()),cache_hit=int(bool(result.get("origin"))))
     return out

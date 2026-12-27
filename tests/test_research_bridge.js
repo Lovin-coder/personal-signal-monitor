@@ -57,6 +57,13 @@ async function test(){
   const web=factory('high_match_job_scan',io);
   const first=await web.research({op:'find',value:'招聘公告'});
   assert.equal(first.candidates.length,6);
+  const scoped=web.researchFor('cycle-01','job-123');
+  const entry=await scoped({op:'tavily',value:'官方招聘'});
+  assert.equal(entry.comparison.state,'discovery');
+  const restart=factory('high_match_job_scan',io).researchFor('cycle-01','job-123');
+  assert.equal((await restart({op:'context'})).receipts[0].id,entry.id);
+  assert.equal((await restart({op:'tavily',value:'官方招聘'})).status,'recorded');
+  assert.equal((await web.researchFor('cycle-01','job-124')({op:'context'})).total,0);
   const second=await web.research({op:'page',id:first.id,page:2});
   assert.equal(second.candidates.length,2);
   assert.equal((await web.research({op:'search',value:'公告'})).status,'skipped');
@@ -81,6 +88,13 @@ async function test(){
   assert.equal(reused.reused_depth,true);
   assert.equal(reused.documents[0].key,complete.documents[0].key);
   assert.equal(upstream,3);
+  const next=bank.researchFor('cycle-02','case-2');
+  const scopedList=await next({op:'search',value:'补充检索'});
+  assert.equal(scopedList.comparison.state,'discovery');
+  assert.equal((await next({op:'context'})).receipts[0].id,scopedList.id);
+  assert.equal((await next({op:'search',value:'补充检索'})).status,'recorded');
+  assert.equal(upstream,4);
+  assert.throws(()=>factory('phd_admissions',io).researchFor('cycle-02','case-2'));
   assert(!readFileSync(join(project,'runtime','retrieval.sqlite3')).includes(token));
   await assert.rejects(factory('phd_admissions',io).research({op:'search',value:'测试'}));
   const ops=spawnSync('python',['-B','-X','utf8',join(tools,'research_ops.py'),'--task','high_match_job_scan','--event'],

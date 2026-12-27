@@ -3,8 +3,9 @@ import datetime as dt
 from contextlib import closing
 import sqlite3
 
-from . import phd_depth, phd_routing, research_lane, retrieval, search_budget
+from . import phd_depth, phd_routing, research_lane, retrieval, search_budget, phd_quality
 from .retrieval_safe import clean_url
+from .phd_actions import public_link
 
 CST = retrieval.CST
 COMMUNITY = ("search", "brief", "detail")
@@ -23,6 +24,14 @@ def snapshot(path, now):
         status=retrieval.execute(db,dict(op="status"),clock)
         status["spacing"]={k:search_budget.check(db,k,1,clock)
                            for k in status["search_budgets"] if k in search_budget.TOOLS}
+        # Use only settled local timestamps. Never probe to learn an interval.
+        if "tavily" in status["search_budgets"]:
+            since=iso(now-7200)
+            limited=db.execute("SELECT COUNT(*) FROM calls WHERE provider='tavily' AND status='restricted' AND finished>=?",(since,)).fetchone()[0]
+            recent=db.execute("SELECT MAX(finished) FROM calls WHERE provider='tavily' AND status IN ('success','partial') AND finished>=?",(since,)).fetchone()[0]
+            if limited and recent:
+                # Conservative local pacing after a service incident, no change to quota.
+                status["pace_until"]=dt.datetime.fromisoformat(recent).timestamp()+min(20,5*limited)
         return status
 
 
@@ -56,6 +65,8 @@ def web_windows(status, now, end):
                 blocked="exhausted"
             if (limits.get("last_account_check") or {}).get("available")==0:
                 blocked="account_quota"
+        if provider=="tavily" and status.get("pace_until"):
+            periods.append(("recent_restrictions",status["pace_until"]))
         gate=circuits.get(provider)
         if gate:
             if gate.get("retry_at") and not gate.get("manual"):
@@ -102,29 +113,29 @@ def schedule(lease, state, status, earliest, now):
 
 
 def evidence_state(cm,records,name,slot,follow):
-    facts=cm.material(records,name,public_key=phd_depth.public_key)
+    pages=[]
+    facts=cm.material(records,name,public_key=phd_depth.public_key,web_bodies=pages)
+    material=phd_quality.compare(pages)
     keys=facts["keys"]
     docs=list(facts["web"].values())
     details=list(facts["details"].values())
     named=[key for key,hit,full,n in details if hit and full and n==slot]
     angles=phd_depth.search_keys(records)
     sufficient_search=len(angles)>=2
-    sufficient_web=len(docs)>=2
-    fresh=True
-    if follow:
-        cutoff=follow["last"]
-        if follow["kind"]=="search":
-            fresh=bool(angles-phd_depth.search_keys([r for r in records if r["slot"]<=cutoff]))
-        else:
-            old={phd_depth.public_key(u) for u in follow["previous_web"]}
-            fresh=any(last>cutoff or phd_depth.public_key(url) not in old for _,url,_,last in docs)
-    # These signals are preliminary; only validate() can accept an adjudication.
-    need_web=not docs or (not named and (not sufficient_web or
-                       (not fresh and follow["kind"]=="source")))
-    need_search=not named and (not sufficient_search or (not fresh and follow["kind"]=="search"))
+    mirrors=any(p["kind"]=="overlap" for p in material["pairs"])
+    sufficient_web=material["bodies"]>=2 and not (material["bodies"]==2 and mirrors)
+    progress=phd_depth.correction_status(records,follow,[d[1] for d in docs])
+    if follow and follow["kind"]=="source" and follow.get("origin")!="quality_v1":
+        progress["source"] |= any(d[3]>follow["last"] for d in docs)
+    fresh=all(progress.values())
+    need_web=not docs or (not named and (not sufficient_web or not progress.get("source",True)))
+    need_search=not named and (not sufficient_search or not progress.get("search",True))
     blocked=phd_depth.blocked_review(records,slot)
     ready=not blocked and bool(docs and (named or (sufficient_web and sufficient_search and fresh)))
-    return dict(web_texts=len(docs),partial_web=sum(int(x[2]) for x in docs),
+    grouped=[dict(kind=p["kind"],keys=[keys[p["left"]],keys[p["right"]]]) for p in material["pairs"]]
+    return dict(web_urls=len(docs),web_texts=material["bodies"],duplicates=grouped,
+                correction=progress,needs_detail=not progress.get("detail",True) and not named,
+                partial_web=sum(int(x[2]) for x in docs),
                 angles=len(angles),current_named_details=len(named),
                 incomplete_details=sum(not x[2] for x in details),
                 missing=facts["missing"],unread_named_candidates=len(facts["leads"]),
@@ -170,6 +181,8 @@ def options(cm,state,lease,saved,calendar,profiles):
                 key=phd_depth.public_key(url)
                 if key not in used|attempted and url not in links:
                     links.append(url)
+            candidate["web_candidates"]=[u for u in links if public_link(u)][:6]
+            links=candidate["web_candidates"]
             fetch=[op for op in ("open","extract") if source[op]["status"]=="ready"]
             discover=[op for op in ("find","tavily") if source[op]["status"]=="ready"
                       and not any(r["op"]==op for r in touched)]
@@ -179,8 +192,8 @@ def options(cm,state,lease,saved,calendar,profiles):
                 choices.append(dict(kind="discovery",op=discover[0],other=discover[1:]))
             elif not fetch:
                 candidate["web_blocked"]={op:source[op] for op in ("open","extract")}
-        if side and evidence["unread_named_candidates"] and source[side]["detail"]["status"]=="ready":
-            choices.append(dict(kind="community",op="detail"))
+        if side and (evidence["unread_named_candidates"] or evidence["needs_detail"]) and source[side]["detail"]["status"]=="ready":
+            choices.append(dict(kind="community",op="detail",targeted=evidence["needs_detail"]))
         if side and evidence["needs_search"] and source[side]["search"]["status"]=="ready":
             choices.append(dict(kind="community",op="search"))
         if not choices and (touched or evidence["web_texts"] or evidence["angles"]):
@@ -188,7 +201,13 @@ def options(cm,state,lease,saved,calendar,profiles):
         # Do not use future or unavailable source capacity to rank an action as ready.
         order={"review":0,"local":1,"web":2,"community":3,"discovery":4,"inspect":5}
         choices.sort(key=lambda c:order[c["kind"]])
-        candidate.update(actions=choices,rank=[order[choices[0]["kind"]] if choices else 6,
+        expected=sum([evidence["needs_web"],evidence["needs_search"],evidence["needs_detail"]])
+        candidate["remaining_gaps"]=expected
+        candidate["review_reasons"]=[label for label,condition in (
+            ("compare_sources",evidence["duplicates"]),("unread",evidence["unread_named_candidates"]),
+            ("partial_details",evidence["incomplete_details"]),("missing_archive",evidence["missing"]),
+            ("followup",not evidence["followup_met"])) if condition]
+        candidate.update(actions=choices,rank=[order[choices[0]["kind"]] if choices else 6,expected,
                          0 if touched else 1,0 if follow else 1,i])
         tasks.append(candidate)
     return sorted(tasks,key=lambda row:row["rank"])

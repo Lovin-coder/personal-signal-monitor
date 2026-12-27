@@ -39,6 +39,8 @@
 # active campaign runbook and host-only integration tests belong to the private copy.
 /docs/申博持续调研.md
 /tools/phd_run.py
+/tools/phd_review_audit.py
+/tests/test_phd_quality_host.py
 /tools/phd_ops.py
 /tools/phd_stop.py
 /tools/phd_host.cjs

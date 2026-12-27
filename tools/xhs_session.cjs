@@ -96,12 +96,12 @@ async function run(input,urls,invoke=connector,gate=rpc,store=null,sink=evidence
   }
   if(input.op==='research'){
     if(input.task==='phd_admissions')throw Error('use the PhD runner');
-    const {task,announcement_gap,tool}=input;
+    const {task,announcement_gap,tool,scope}=input;
     if(!['search_feeds','get_feed_detail'].includes(tool))throw Error('public read required');
-    const rpcWithCapture=req=>gate(req);
+    const rpcWithCapture=req=>gate(req.op==='begin'&&scope?{...req,research_scope:scope}:req);
     rpcWithCapture.capture=(ticket,info,detail,tool_bytes)=>{
       try{
-        sink({op:'_capture',task,announcement_gap,id:ticket.id,kind:detail?'detail':'search',
+        sink({op:'_capture',task,announcement_gap,scope,id:ticket.id,kind:detail?'detail':'search',
           items:info.items,comments:info.comments||[],partial:!!info.partial||info.status==='partial',tool_bytes});
       }catch{
         gate({op:'end',id:ticket.id,status:'unknown'});
@@ -111,7 +111,7 @@ async function run(input,urls,invoke=connector,gate=rpc,store=null,sink=evidence
     const result=await run({...input,op:'read'},urls,invoke,rpcWithCapture,store);
     if(result.nativeOnly)return {status:'tool_unavailable'};
     if(!['success','partial','cache','stale'].includes(result.status))return result;
-    return sink({op:'_project',task,announcement_gap,result,hint:input.hint,name:input.name});
+    return sink({op:'_project',task,announcement_gap,scope,result,hint:input.hint,name:input.name});
   }
   const client=bridge(input.task,io,input.announcement_gap,gate,null,store);
   if(input.op==='token_stats'&&store){

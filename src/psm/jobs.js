@@ -63,6 +63,7 @@ const priority=r=>r.extra.priority||r.summary?.match(/^P[012]/)?.[0]||'';
 const codeOnly=/^[A-Z]*\d[A-Z\d_-]*$/i;
 const jobCode=r=>r.details?.job_code||(codeOnly.test(r.role)?r.role:'');
 function jobTitle(r){
+  if(r.details?.role_name)return r.details.role_name;
   if(r.role&&!codeOnly.test(r.role))return r.role.replace(/\(([^()]*)\)/g,'（$1）');
   const title=r.title.replace(/^[^｜|]+[｜|]\s*/,'').trim();
   return title.split(/\s+/).filter(word=>word!==jobCode(r)).join(' ')||title||r.title;
@@ -93,6 +94,8 @@ const groups={
 };
 function deadline(r){
   if(r.revision==='recruitment_closed')return '已停止招募';
+  if(r.official&&r.details?.application_period==='截止冲突待核')return '截止冲突待核';
+  if(!r.due&&r.official&&r.details?.application_period==='额满即止')return '额满即止';
   if(!r.due)return '截止待核';
   const shown=r.due.endsWith('T23:59:59+08:00')?r.due.slice(0,10):stamp(r.due);
   return (closed(r)?'已过期 · ':'截止 ')+shown;

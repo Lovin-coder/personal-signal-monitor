@@ -1,6 +1,7 @@
 """Local stdio MCP servers backed by official search APIs and the PSM ledger."""
 
 import asyncio
+import time
 import json
 from pathlib import Path
 import sys
@@ -113,7 +114,21 @@ def rows(provider, tool, data, task, *, preserve=False):
     return result
 
 
-def live(provider, tool, params, task, *, preserve=False):
+def timed_phase(trace, phase, call, *args):
+    if trace is None:
+        return call(*args)
+    started=time.monotonic()
+    try:
+        value=call(*args)
+    except Exception:
+        trace["failed_at"]=phase
+        raise
+    finally:
+        trace[phase+"_ms"]=round((time.monotonic()-started)*1000)
+    return value
+
+
+def live(provider, tool, params, task, *, preserve=False, trace=None):
     secret=get('baidu' if provider == 'baidu_fetch' else provider)
     if not secret:
         raise SearchFailure('error','NO_AUTH')
@@ -126,16 +141,18 @@ def live(provider, tool, params, task, *, preserve=False):
         elif provider=='baidu':
             data=baidu_search(client,params)
         else:
-            observation, remaining=tavily_allowance(client)
+            observation, remaining=timed_phase(trace,"allowance",tavily_allowance,client)
             retrieval.dispatch({'op':'search_allowance','provider':'tavily','observation':observation})
             if tool=='tavily_usage':
                 return {'items':[],'account_allowance':{**observation,'available':remaining}}
             if remaining<units:
+                if trace is not None:
+                    trace["failed_at"]="account_quota"
                 raise SearchFailure('quota','TAVILY_FREE_LIMIT')
             if tool=='tavily_search':
-                data=tavily_search(client,params)
+                data=timed_phase(trace,"search",tavily_search,client,params)
             else:
-                data=tavily_extract(client,params,[clean_url(u) for u in params['urls']])
+                data=timed_phase(trace,"extract",tavily_extract,client,params,[clean_url(u) for u in params['urls']])
         result=rows(provider,tool,data,task,preserve=preserve)
         if preserve:
             result["tool_bytes"]=len(json.dumps(data,ensure_ascii=False,separators=(",",":")).encode())

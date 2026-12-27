@@ -32,7 +32,7 @@ class ContextManager:
     def __init__(self, store):
         self.store=store
 
-    def material(self, records, name, *, public_key):
+    def material(self, records, name, *, public_key, web_bodies=None):
         """Summarize only the caller's settled evidence, never grant admission or judge content."""
         from contextlib import closing
         eligible=[r for r in records if r["status"] in ("success","cache","partial")]
@@ -55,6 +55,8 @@ class ContextManager:
                         continue
                     cov=doc["coverage"]
                     if cov["kind"]=="web" and doc["text"].strip():
+                        if web_bodies is not None:
+                            web_bodies.append(doc)
                         urls[public_key(doc["url"])]=(eid,doc["url"],cov["partial"],row["slot"])
                     elif cov["kind"]=="detail":
                         hit=bool(name and (name in doc["text"] or

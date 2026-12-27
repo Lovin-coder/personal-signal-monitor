@@ -22,7 +22,7 @@ START = '<script type="application/json" id="job-data">'
 FIELDS = {"entry", "entry_kind", "entry_source", "official_reference",
           "method", "fit", "conditions", "priority", "verify"}
 DETAIL_FIELDS = {
-    "job_code", "employment", "headcount", "duties", "degree", "major", "graduation",
+    "job_code", "role_name", "employment", "headcount", "duties", "degree", "major", "graduation",
     "requirements", "assessment", "availability", "application_period", "materials",
     "pay", "evidence", "history_notice", "history_report", "history_context",
     "exam_reports", "practice", "competition", "choice_limit", "results_url", "offer_url",

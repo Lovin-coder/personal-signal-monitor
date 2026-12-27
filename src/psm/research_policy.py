@@ -18,6 +18,9 @@ READ_TOOLS = {
 COMMUNITY = frozenset({"xhs", "zhihu"})
 AIR_GAPS = frozenset({"window", "availability", "rules"})
 MANUAL_SEARCH_TASK = "public_search_manual"
+EVIDENCE_WEB = {"find": ("baidu", "baidu_web_search"), "open": ("baidu_fetch", "baidu_web_fetch"),
+                "tavily": ("tavily", "tavily_search"), "extract": ("tavily", "tavily_extract")}
+EVIDENCE_OPS = {**EVIDENCE_WEB, "search": ("xhs", "search_feeds"), "detail": ("xhs", "get_feed_detail")}
 
 
 @dataclass(frozen=True)
@@ -96,9 +99,20 @@ def skip_reason(task, provider, tool, params, gap):
     return None
 
 
+def execution_mode(task):
+    """Trigger type and execution strategy are separate. Neither grants additional tools."""
+    if task == "phd_admissions":
+        return "batch"
+    return "periodic" if TASKS[task].mode == "scheduled" else "single"
+
+
 def describe(task):
     p = TASKS[task]
+    mode = execution_mode(task)
     return dict(task=task, purpose=p.purpose, mode=p.mode, xhs_primary=p.xhs_primary,
+                research=dict(mode=mode, entry="leased_runner" if mode=="batch" else "researchFor",
+                              operations=[] if mode=="batch" else
+                              [op for op,pair in EVIDENCE_OPS.items() if p.access.permits(*pair)]),
                 tools={k: list(v) for k, v in READ_TOOLS.items() if k in p.access.providers},
                 xhs_gaps=sorted(p.access.xhs_gaps), review_actions=p.review_actions,
                 budget=dict(xhs_task_limit=p.budget.xhs_limit, xhs_shared_limit=XHS_SHARED_LIMIT,

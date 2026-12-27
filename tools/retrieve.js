@@ -505,23 +505,28 @@
     return subprocess(input,'node personal-signal-monitor/tools/xhs_session.cjs');
   }
   // Opt-in only. Legacy call/search/detail and the leased PhD host keep their contracts.
-  async function research(req){
+  function researchFor(run,subject){
+    const ok=x=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(x);
+    if(!ok(run)||!ok(subject)||task==='phd_admissions')throw Error('Invalid public research binding');
+    return req=>research(req,{run,subject});
+  }
+  async function research(req,scope){
     if(task==='phd_admissions')throw Error('Use the leased PhD runner');
     const {op,value,hint,name}=req;
     if(op==='search'||op==='detail'){
       const detail=op==='detail';
       if(typeof value!=='string'||!value.trim()||(detail&&!/^[0-9a-f]{24}$/.test(value)))
         throw Error('Public term or note ID required');
-      return session({op:'research',tool:detail?'get_feed_detail':'search_feeds',
+      return session({op:'research',scope,tool:detail?'get_feed_detail':'search_feeds',
         args:detail?{feed_id:value,load_all_comments:!!req.level}:{keyword:value,filters:req.filters||{}},
         hint,name,options:{level:req.level,cacheProfile:req.cacheProfile,wait:req.wait}});
     }
     if(['find','open','tavily','extract'].includes(op)){
-      return subprocess({op,value,hint,name},'& $psmSearchPython -B -I -X utf8 personal-signal-monitor/tools/research.py',connectorPython);
+      return subprocess({op,value,hint,name,scope},'& $psmSearchPython -B -I -X utf8 personal-signal-monitor/tools/research.py',connectorPython);
     }
-    if(!['brief','page','read','excerpt','verify'].includes(op))throw Error('Unknown research operation');
+    if(!['context','brief','page','read','excerpt','verify'].includes(op))throw Error('Unknown research operation');
     const {id,ids,key,ref,page,quote}=req;
-    return subprocess({op,id,ids,key,ref,hint,name,page,quote},'python -B -X utf8 personal-signal-monitor/tools/research.py');
+    return subprocess({op,id,ids,key,ref,hint,name,page,quote,scope},'python -B -X utf8 personal-signal-monitor/tools/research.py');
   }
   async function subprocess(input,program,setup=''){
     const json=JSON.stringify({...input,task,announcement_gap:announcementGap});
@@ -609,6 +614,6 @@
     try{return await rpc({op:'contact_end',task,approval,state})}
     catch{return {status:'unknown',reason:'receipt_unconfirmed'}}
   }
-  return {call,research,search,detail,revisit,tokenStats,profile,policy,prepareContact,sendApproved,xhsBatch,plan,watch,gaps,
+  return {call,research,researchFor,search,detail,revisit,tokenStats,profile,policy,prepareContact,sendApproved,xhsBatch,plan,watch,gaps,
     credit:(id,event)=>rpc({op:'credit',task,id,event}),status:()=>rpc({op:'status'})};
 })

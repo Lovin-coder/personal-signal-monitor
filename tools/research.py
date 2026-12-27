@@ -1,25 +1,32 @@
 """Opt-in local research entry. Only WEB operations may invoke a registered provider."""
 from pathlib import Path
+from contextlib import closing
 import json
 import sys
 
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE.parent/"src"), str(HERE)]
-from psm import research_lane as lane, research_policy, retrieval
-from psm.evidence_store import encoded
+from psm import research_lane as lane, research_policy, research_scope, retrieval
+from psm.evidence_store import EvidenceStore, encoded
 
 
 def handle(req, db, fetch=None):
     task, op = req["task"], req["op"]
     if task not in research_policy.TASKS or task == "phd_admissions":
         raise ValueError("use the registered task runner")
-    if op in ("brief","page","excerpt","verify","read"):
+    if op in ("brief","page","excerpt","verify","read","context"):
         return lane.local(db,task,req)
+    scope=research_scope.resolve(task,req.get("scope"),req.get("announcement_gap"))
     if op in ("_capture","_project"):
         reason=research_policy.skip_reason(task,"xhs","search_feeds",{},req.get("announcement_gap"))
         if reason:
             raise ValueError("not admitted")
         if op=="_capture":
+            with closing(EvidenceStore(db,task).connect()) as conn:
+                if not research_scope.owns(conn,scope,req["id"]) or not conn.execute(
+                        "SELECT 1 FROM calls WHERE id=? AND task=? AND provider='xhs'",
+                        (req["id"],task)).fetchone():
+                    raise ValueError("wrong capture ticket")
             return {"stored":len(lane.archive(db,task,req))}
         return lane.project(db,task,req["result"],req)
     if op not in lane.WEB:
@@ -33,7 +40,7 @@ def handle(req, db, fetch=None):
             return {"status":"tool_unavailable"}
         def fetch(provider,tool,params):
             return live(provider,tool,params,task,preserve=True)
-    result=lane.public(db,task,op,req["value"],fetch)
+    result=lane.public(db,task,op,req["value"],fetch,scope=req.get("scope"),gap=req.get("announcement_gap"))
     return lane.project(db,task,result,req)
 
 

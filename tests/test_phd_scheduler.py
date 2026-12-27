@@ -74,7 +74,7 @@ class Coordination(PlannerFixture, unittest.TestCase):
 
     def test_evidence_coverage_and_priority(self):
         for k,url in enumerate(("https://example.org/a","http://example.org/a/","https://example.org/b")):
-            ids=self.cm.store.put("w"+str(k),[dict(url=url,summary="原文")],kind="web")
+            ids=self.cm.store.put("w"+str(k),[dict(url=url,summary="原文"+str(k))],kind="web")
             self.s["journal"].append(dict(person="D002",slot=6,ids=ids,status="success",op="open",value=url))
         for k,term in enumerate(("检索 乙","乙 检索","乙 实习")):
             ids=self.cm.store.put("s"+str(k),[dict(url="https://example.org/lead",title="测试乙")],kind="search")

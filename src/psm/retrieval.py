@@ -16,7 +16,7 @@ from uuid import uuid4
 from . import note_watch, outages, search_budget, xhs_routes, zhihu_quota as quota
 from .retrieval_safe import safe_payload
 from .signals import CST, require
-from . import research_policy as policy, xhs_scheduler, xhs_comments
+from . import research_policy as policy, research_scope, xhs_scheduler, xhs_comments
 from .research_policy import (READ_TOOLS as TOOLS, MANUAL_SEARCH_TASK, allowed,
                               XHS_WINDOW, XHS_SHARED_LIMIT)
 
@@ -173,6 +173,14 @@ def acquire(db, req, clock, *, checked=False, waiter=None):
         note = args.get("feed_id", "")
         require(re.fullmatch("[0-9a-fA-F]{24}", note), "需要公开笔记编号")
     key = key_for(provider, tool, args)
+    binding = research_scope.resolve(task, req.get("research_scope"), req.get("announcement_gap"))
+    if binding:
+        require((provider, tool) in policy.EVIDENCE_OPS.values(), "不支持的取证操作")
+        prior = research_scope.previous_attempt(db, binding, req, key)
+        if prior:
+            if waiter:
+                db.execute("DELETE FROM xhs_waiters WHERE id=?", (waiter.id,))
+            return prior
     now, stamp = clock.timestamp(), clock.isoformat()
     for row in db.execute("SELECT id,provider,tool,task FROM calls WHERE status='running' AND expires<=?", (now,)).fetchall():
         db.execute("UPDATE calls SET status='unknown',finished=? WHERE id=?", (stamp,row["id"]))
@@ -271,9 +279,14 @@ def acquire(db, req, clock, *, checked=False, waiter=None):
     cid = uuid4().hex
     out = dict(id=cid, status=state, reason=reason, **extra)
     if state in ("cache","stale"):
-        data = json.loads(hit["data"])
-        out.update(payload=data, fetched=hit["fetched"], origin=hit["origin"])
-        if state == "cache":
+        out.update(fetched=hit["fetched"], origin=hit["origin"])
+        # A shared cache can save a request without granting this subject access
+        # to the source. Do not advance the caller's cursor for invisible material.
+        visible = not binding or research_scope.owns(db,binding,hit["origin"],cache_source=True)
+        if visible:
+            data = json.loads(hit["data"])
+            out["payload"] = data
+        if visible and state == "cache":
             out["delta"] = delta(db, task, note, data, stamp, False)
             ticket=note_watch.adopt_cached(db, task, note, hit["origin"], data, clock)
             if ticket:
@@ -285,6 +298,8 @@ def acquire(db, req, clock, *, checked=False, waiter=None):
     db.execute("""INSERT INTO calls(id,task,provider,tool,started,status,cache_key,note,expires,origin)
                   VALUES(?,?,?,?,?,?,?,?,?,?)""",
                (cid,task,provider,tool,stamp,state,key,note,now+LEASE,out.get("origin")))
+    if binding:
+        research_scope.attach(db, binding, cid)
     if route:
         xhs_routes.record(db,cid,route)
         reused = state=="cache" and hit["key"]!=key

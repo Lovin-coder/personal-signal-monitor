@@ -55,6 +55,30 @@ def public_key(url):
     return urlunsplit(("",parts.netloc.lower(),parts.path.rstrip("/"),parts.query,""))
 
 
+def correction_status(records,task,urls):
+    """A rescan must address the bound gap, even on a later retry."""
+    if not task:
+        return {}
+    cutoff=task["last"]
+    before=[r for r in records if r["slot"]<=cutoff]
+    after=[r for r in records if r["slot"]>cutoff]
+    old={public_key(u) for u in task.get("previous_web",())}
+    result={}
+    for kind in task.get("required",[task["kind"]]):
+        if kind=="search":
+            result[kind]=bool(search_keys(after)-search_keys(before))
+        elif kind=="detail":
+            result[kind]=any(r["op"]=="detail" and r.get("value")==task["note"]
+                and r["status"] in ("success","cache","partial") and r.get("ids")
+                and ((r.get("coverage") or {}).get("complete") or
+                     ((r.get("coverage") or {}).get("total") or 0)>task["visible"]) for r in after)
+        elif kind=="source":
+            result[kind]=any(public_key(u) not in old for u in urls)
+        else:
+            raise ValueError("unknown correction kind")
+    return result
+
+
 def check_limited(item, facts, public, records, name, policy):
     read={eid for r in records if r["op"]=="detail" and r["status"] in ("success","cache","partial")
           for eid in r.get("ids",[])}
@@ -63,6 +87,11 @@ def check_limited(item, facts, public, records, name, policy):
     if not named:
         require(len(search_keys(records))>=2,"need two distinct search angles or retry")
         require(len({public_key(u) for u in public})>=2,"need two distinct public texts or retry")
+        if policy.get("material") is not None:
+            mat=policy["material"]
+            require(mat["bodies"]>=2,"need distinct web bodies, duplicate URLs or mirrors cannot corroborate")
+            if mat["bodies"]==2 and any(x["kind"]=="overlap" for x in mat["pairs"]):
+                require(False,"same-host near copies: cite another source, named detail or retry")
     # A full result for someone else never substitutes for an outstanding search.
     task=policy.get("followup")
     if task:
@@ -72,7 +101,17 @@ def check_limited(item, facts, public, records, name, policy):
                     and r["op"] in ("detail","open","extract") for eid in r.get("ids",[])}
         targeted=any(p["coverage"]["kind"]=="detail" and p["evidence_id"] in successful
                      and name in p["quote"] and not p["coverage"]["partial"] for p in facts)
-        if task["kind"]=="search":
+        if task.get("origin")=="quality_v1":
+            done=correction_status(records,task,public)
+            if "detail" in done:
+                valid={eid for r in after if r["op"]=="detail" and r.get("value")==task["note"]
+                       and r["status"] in ("success","partial","cache") and
+                       ((r.get("coverage") or {}).get("complete") or
+                        ((r.get("coverage") or {}).get("total") or 0)>task["visible"]) for eid in r["ids"]}
+                done["detail"]=done["detail"] and any(p["evidence_id"] in valid and
+                    p["coverage"]["kind"]=="detail" and name in p["quote"] for p in facts)
+            require(targeted or all(done.values()),"incomplete evidence followup: retry")
+        elif task["kind"]=="search":
             require(targeted or search_keys(after)-search_keys(before),"new targeted query or retry")
         else:
             require(targeted or any(p["coverage"]["kind"]=="web" and p["field"]=="text" and
