@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import sqlite3
 import sys
+import time
 import unicodedata
 from contextlib import closing
 from uuid import uuid4
@@ -15,7 +16,7 @@ from uuid import uuid4
 from . import note_watch, outages, search_budget, xhs_routes, zhihu_quota as quota
 from .retrieval_safe import safe_payload
 from .signals import CST, require
-from . import research_policy as policy
+from . import research_policy as policy, xhs_scheduler, xhs_comments
 from .research_policy import (READ_TOOLS as TOOLS, MANUAL_SEARCH_TASK, allowed,
                               XHS_WINDOW, XHS_SHARED_LIMIT)
 
@@ -28,7 +29,7 @@ FAIL = {"timeout", "verification", "login", "restricted", "quota", "error", "unk
 OK = {"success", "partial"}
 LEASE = 240
 # Local trial budget, not an assertion about any site's limits.
-XHS_TASK_LIMIT = policy.SHARED.xhs_limit
+XHS_TASK_LIMIT = policy.TASKS["bank_and_cmb_internship"].budget.xhs_limit
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS calls(
  id TEXT PRIMARY KEY, task TEXT, provider TEXT, tool TEXT, started TEXT, status TEXT,
@@ -46,7 +47,7 @@ CREATE TABLE IF NOT EXISTS comments(
  PRIMARY KEY(note,cid));
 CREATE TABLE IF NOT EXISTS seen(
  task TEXT, note TEXT, cid TEXT, digest TEXT, PRIMARY KEY(task,note,cid));
-""" + outages.SCHEMA + quota.SCHEMA + note_watch.SCHEMA + search_budget.SCHEMA + xhs_routes.SCHEMA
+""" + outages.SCHEMA + quota.SCHEMA + note_watch.SCHEMA + search_budget.SCHEMA + xhs_routes.SCHEMA + xhs_scheduler.SCHEMA
 
 
 def digest(v):
@@ -152,21 +153,30 @@ def delta(db, task, note, payload, stamp, live):
     return result
 
 
-def acquire(db, req, clock, *, checked=False):
+def acquire(db, req, clock, *, checked=False, waiter=None):
     task, provider, tool = req["task"], req["provider"], req["tool"]
     args = req.get("params", {})
     require(isinstance(args, dict), "参数须为对象")
     require(allowed(task,provider,tool), "未获准调用")
     managed = provider in search_budget.TOOLS
     reserved_units = search_budget.cost(provider, tool, args) if managed else 0
-    note = ""
+    note, family, depth = "", None, (0,0)
+    profile = req.get("cache_profile","standard")
+    if provider == "xhs":
+        require(profile in ("standard","history","live"), "未知缓存时效")
+        args = xhs_comments.normalize(req)
+        req = dict(req,params=args)
     if tool == "get_feed_detail":
+        depth = xhs_comments.limits(args)
+        if req.get("reuse_depth") or "limit" in args:
+            family = key_for(provider,tool,{k:v for k,v in args.items() if k not in xhs_comments.DEPTH_KEYS})
         note = args.get("feed_id", "")
         require(re.fullmatch("[0-9a-fA-F]{24}", note), "需要公开笔记编号")
     key = key_for(provider, tool, args)
     now, stamp = clock.timestamp(), clock.isoformat()
     for row in db.execute("SELECT id,provider,tool,task FROM calls WHERE status='running' AND expires<=?", (now,)).fetchall():
         db.execute("UPDATE calls SET status='unknown',finished=? WHERE id=?", (stamp,row["id"]))
+        db.execute("DELETE FROM xhs_comment_parts WHERE call_id=?", (row["id"],))
         scope = xhs_routes.scope(db, row)
         breaker(db, scope, "unknown", now)
         outages.report(db, row, "unknown", stamp, scope=scope)
@@ -185,20 +195,20 @@ def acquire(db, req, clock, *, checked=False):
                        scope=xhs_routes.NAMES[route["instance"]] if route else provider)
     outages.touch(db, provider, task)
     db.execute("DELETE FROM cache WHERE discard<=?", (now,))
-    hit = db.execute("SELECT * FROM cache WHERE key=?", (key,)).fetchone()
-    if hit and note and not note_watch.current_cache(db,note,json.loads(hit["data"])):
-        hit = None
+    if route:
+        hit,fresh = xhs_comments.lookup(db,key,family,note,depth,tool,profile,now)
+    else:
+        hit = db.execute("SELECT * FROM cache WHERE key=?", (key,)).fetchone()
+        fresh = hit and hit["valid"]>now
     paused = gate and (gate["until_ts"] is None or gate["until_ts"] > now)
     probe = bool(gate and not paused and gate["reason"] in TEMPORARY_LIMITS)
-    busy = db.execute("""SELECT 1 FROM calls WHERE provider=? AND status='running'
-                        AND (cache_key=? OR provider='xhs' OR ?)""", (provider,key,probe or managed)).fetchone()
-    if provider == "xhs" and xhs_routes.contact_busy(db, now):
-        busy = True
+    busy = not route and db.execute("""SELECT 1 FROM calls WHERE provider=? AND status='running'
+                        AND (cache_key=? OR ?)""", (provider,key,probe or managed)).fetchone()
     state, reason = "running", ""
     guarded = provider == "zhihu" and tool in quota.SEARCH
     allowance = quota.read(db, tool, clock) if guarded else None
     extra = {k:route[k] for k in ("instance", "preferred", "route")} if route else {}
-    if hit and hit["valid"]>now and not (route and relocate and not missing):
+    if fresh and not (route and relocate and not missing):
         state = "cache"
     elif allowance and allowance["available"] == 0:
         state, reason = "blocked", "daily_quota"
@@ -212,6 +222,8 @@ def acquire(db, req, clock, *, checked=False):
         state, reason = "busy", "in_flight"
     elif missing or req.get("cache_only"):
         state, reason = "blocked", (route and route["cache_cause"]) or "cache_only"
+    elif route and tool not in outages.DIAGNOSTICS and xhs_routes.denied_replay(db, route["instance"], key, note):
+        state, reason = "blocked", "account_bound_request"
     elif guarded:
         if allowance and allowance["check_error"] and allowance["retry_ts"] > now:
             state, reason = "blocked", "quota_unavailable"
@@ -224,9 +236,31 @@ def acquire(db, req, clock, *, checked=False):
                                      WHERE day=? AND tool=? AND available>0 AND check_error IS NULL""",
                                   (quota.day(clock), tool))
             require(reserved.rowcount == 1, "未确认可用免费额度")
-    elif provider == "xhs":
-        if not xhs_routes.task_budget(db, clock, task)[0]:
-            state, reason = "blocked", "local_budget"
+    elif route:
+        slot = route["instance"]
+        rows = xhs_routes.window(db,clock)
+        capacity = xhs_routes.allowance(rows,task,slot)
+        contention = xhs_scheduler.contention(db,slot,key,note,now,waiter)
+        if policy.xhs_config.ERROR:
+            state, reason = "blocked","invalid_config"
+        elif contention=="leader_failed":
+            state, reason = "blocked","leader_failed"
+        elif contention=="same_request":
+            # A follower can use the eventual cache even if the leader spent
+            # the final slot. A failure never authorizes an independent retry.
+            state,reason = "busy","in_flight"
+        elif not capacity["remaining"]:
+            state, reason = "blocked","local_budget"
+            extra.update(capacity)
+        elif contention:
+            state, reason = "busy","in_flight"
+        elif not xhs_scheduler.turn(db,waiter,task,slot,now,rows):
+            state, reason = "busy","queued"
+        if state!="running":
+            why = contention if reason=="in_flight" else reason
+            delay = xhs_scheduler.park(db,waiter,task,slot,tool,why,now,extra.get("retry_at"))
+            if delay is not None:
+                return {"_sleep":delay}
     elif managed:
         limited = search_budget.check(db, provider, reserved_units, clock)
         if limited:
@@ -252,7 +286,16 @@ def acquire(db, req, clock, *, checked=False):
                   VALUES(?,?,?,?,?,?,?,?,?,?)""",
                (cid,task,provider,tool,stamp,state,key,note,now+LEASE,out.get("origin")))
     if route:
-        xhs_routes.record(db, cid, route)
+        xhs_routes.record(db,cid,route)
+        reused = state=="cache" and hit["key"]!=key
+        wait_ms = waiter.elapsed_ms(now) if waiter else 0
+        if waiter:
+            db.execute("DELETE FROM xhs_waiters WHERE id=?", (waiter.id,))
+        db.execute("""INSERT INTO xhs_reads(call_id,wait_ms,profile,depth_limit,reply_limit,reused,family)
+            VALUES(?,?,?,?,?,?,?)""", (cid,wait_ms,profile,*depth,int(reused),family))
+        out.update(wait_ms=wait_ms, reused_depth=reused)
+        if state=="running" and req.get("comment_level") is not None:
+            out["detail_params"] = {k:args[k] for k in xhs_comments.DEPTH_KEYS}
     if managed and state == "running":
         search_budget.reserve(db, cid, provider, reserved_units, clock)
     if reason:
@@ -281,13 +324,18 @@ def finish(db, req, clock):
         status = "unknown"
     if status in OK:
         data = safe_payload(req.get("payload", {}))
+        if status=="partial":
+            data["partial"] = True
+        if row["note"]:
+            xhs_comments.complete(db,row,data,req)
         if data["partial"]:
             status = "partial"
-        if status == "partial":
-            data["partial"] = True
         ttl = TOOLS[provider][tool]
+        if provider=="xhs":
+            mode = db.execute("SELECT profile FROM xhs_reads WHERE call_id=?", (row["id"],)).fetchone()
+            ttl = xhs_comments.lifetime(tool,mode[0] if mode else "standard")
         if status == "partial" or not data["items"]:
-            ttl = min(300, ttl)
+            ttl = min(policy.CACHE["partial"] if provider=="xhs" else 300, ttl)
         if row["note"] and not data["items"]:
             status = "error"
             breaker(db, scope, status, now)
@@ -326,6 +374,7 @@ def finish(db, req, clock):
                (status,stamp,units,unit,row["id"]))
     out["status"] = status
     if status in FAIL:
+        db.execute("DELETE FROM xhs_comment_parts WHERE call_id=?", (row["id"],))
         code = quota.error_code(req.get("error_code"))
         if code and provider in ("zhihu","bailian","baidu","baidu_fetch","tavily"):
             out["error_code"] = code
@@ -342,7 +391,7 @@ def finish(db, req, clock):
     return out
 
 
-def execute(db, req, clock, *, checked=False):
+def execute(db, req, clock, *, checked=False, waiter=None):
     op = req["op"]
     if op in ("contact_begin","contact_end"):
         result = xhs_routes.contact(db,req,clock,LEASE)
@@ -350,6 +399,23 @@ def execute(db, req, clock, *, checked=False):
             slot = db.execute("SELECT instance FROM xhs_contacts WHERE approval=?", (req["approval"],)).fetchone()[0]
             breaker(db, xhs_routes.NAMES[slot], result["status"], clock.timestamp())
         return result
+    if op == "xhs_note_source":
+        # Restore only the original task's admitted route, never a caller-selected account.
+        task, note = req["task"], req["note"]
+        if task not in policy.TASKS or policy.skip_reason(
+                task, "xhs", "get_feed_detail", {}, req.get("announcement_gap")):
+            return {}
+        require(re.fullmatch("[0-9a-f]{24}", note), "需要公开笔记编号")
+        origins=req.get("origins",[])
+        require(isinstance(origins,list) and len(origins)<=2 and all(
+            isinstance(x,str) and re.fullmatch("[a-f0-9]{32}",x) for x in origins), "无效的来源")
+        if not origins:
+            return {}
+        row=db.execute('''SELECT a.id,r.instance FROM calls a JOIN xhs_routes r ON r.call_id=a.id
+            WHERE a.task=? AND a.tool='search_feeds' AND a.status IN ('success','partial')
+            AND a.id IN (?,?) ORDER BY a.started DESC LIMIT 1''',
+            (task,origins[0],origins[-1])).fetchone()
+        return dict(row) if row else {}
     if op == "xhs_pending":
         require(not policy.skip_reason(req["task"], "xhs", "get_feed_detail", {}, req.get("announcement_gap")),
                 "该任务不可复查小红书")
@@ -360,7 +426,9 @@ def execute(db, req, clock, *, checked=False):
         return note_watch.configure(db,req["task"],req["note"],req["priority"],
                                     req["reason"],req["depth"],clock)
     if op == "begin":
-        return acquire(db,req,clock,checked=checked)
+        return acquire(db,req,clock,checked=checked,waiter=waiter)
+    if op=="xhs_chunk":
+        return xhs_comments.append(db,req,clock.timestamp())
     if op == "search_claim":
         provider, tool = req["provider"], req["tool"]
         require(tool in search_budget.TOOLS.get(provider, {}), "未知检索预约工具")
@@ -400,7 +468,8 @@ def execute(db, req, clock, *, checked=False):
     if op == "status":
         return {"circuits":[circuit_status(r, clock.timestamp()) for r in db.execute("SELECT * FROM circuits")],
                 "xhs_instances":xhs_routes.status(db,clock.timestamp(),circuit_status),
-                "xhs_budget":xhs_routes.budget(db,clock,XHS_WINDOW,XHS_TASK_LIMIT,XHS_SHARED_LIMIT),
+                "xhs_budget":xhs_routes.budget(db,clock),
+                "xhs_metrics":xhs_scheduler.metrics(db,clock),
                 "zhihu_quota":quota.status(db,clock),
                 "search_budgets":search_budget.status(db,clock),
                 "outages":outages.records(db, "status"),
@@ -444,14 +513,29 @@ def dispatch(req, path=DB, clock=None):
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys=ON")
         db.executescript(SCHEMA)
-        with db:
-            db.execute("BEGIN IMMEDIATE")
-            now = clock.astimezone(CST) if clock else dt.datetime.now(CST)
-            migrate_pauses(db, now)
-            outages.import_pauses(db, now)
-            db.execute("UPDATE xhs_contacts SET state='unknown' WHERE state='running' AND expires<=?",
-                       (now.timestamp(),))
-            result = execute(db,req,now)
+        # Opt-in for new read clients only. Older bridges expect an immediate
+        # response and do not collect a subprocess after the host yields it.
+        wait = (req.get("op")=="begin" and req["provider"]=="xhs" and req["tool"] in xhs_routes.READS
+                and req.get("wait") is True and policy.XHS["queue"]["enabled"])
+        waiter = None
+        while True:
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                now = clock.astimezone(CST) if clock else dt.datetime.now(CST)
+                if wait and waiter is None:
+                    waiter = xhs_scheduler.Wait.create(now.timestamp())
+                migrate_pauses(db, now)
+                outages.import_pauses(db, now)
+                db.execute("DELETE FROM xhs_waiters WHERE alive<=?",(now.timestamp(),))
+                db.execute("UPDATE xhs_contacts SET state='unknown' WHERE state='running' AND expires<=?",
+                           (now.timestamp(),))
+                result = execute(db,req,now,waiter=waiter)
+            if not wait or "_sleep" not in result:
+                break
+            if clock is None:
+                time.sleep(result["_sleep"])
+            else:
+                clock += dt.timedelta(seconds=result["_sleep"])
         if not isinstance(result,dict) or "_check_quota" not in result:
             return result
         # No caller-supplied allowance. After fetching, recheck all active

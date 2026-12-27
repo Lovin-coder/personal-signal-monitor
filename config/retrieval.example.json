@@ -1,0 +1,55 @@
+{
+  "xhs": {
+    "window_seconds": 1800,
+    "global_limit": 30,
+    "instance_limit": 18,
+    "global_concurrency": 2,
+    "instance_concurrency": 1,
+    "task_limits": {
+      "public_search_manual": 16,
+      "phd_admissions": 16,
+      "interview_inbox": 16,
+      "bank_and_cmb_internship": 14,
+      "winter_internship": 14,
+      "hainan666": 8
+    },
+    "queue": {
+      "enabled": true,
+      "busy_wait_seconds": 60,
+      "detail_wait_seconds": 90,
+      "manual_budget_wait_seconds": 300,
+      "priority": {
+        "interview_inbox": 3,
+        "public_search_manual": 2,
+        "phd_admissions": 2,
+        "bank_and_cmb_internship": 1,
+        "winter_internship": 1,
+        "hainan666": 0
+      }
+    },
+    "comments": {
+      "standard": {
+        "limit": 20,
+        "reply_limit": 8
+      },
+      "focused": {
+        "limit": 40,
+        "reply_limit": 15
+      },
+      "deep": {
+        "limit": 60,
+        "reply_limit": 25
+      }
+    },
+    "cache_seconds": {
+      "search": 1800,
+      "detail": 1800,
+      "live_search": 1200,
+      "live_detail": 1200,
+      "history_search": 3600,
+      "history_detail": 7200,
+      "profile": 7200,
+      "partial": 300
+    }
+  }
+}

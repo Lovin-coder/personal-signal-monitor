@@ -6,7 +6,8 @@ from . import research_policy as policy
 
 READS = frozenset({"search_feeds", "get_feed_detail"})
 NAMES = {"A": "xhs", "B": "xhs_b"}  # Existing circuit rows belong to A.
-HOLDS = {"verification", "restricted", "quota"}
+SHARED = {"restricted", "quota"}
+HOLDS = SHARED | {"verification"}
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS xhs_routes(
  call_id TEXT PRIMARY KEY REFERENCES calls(id), instance TEXT NOT NULL,
@@ -19,6 +20,31 @@ CREATE TABLE IF NOT EXISTS xhs_contacts(
  expires REAL NOT NULL, state TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS xhs_contact_time ON xhs_contacts(started);
 """
+
+
+def eligibility(status, task):
+    """Value is None when eligible, otherwise (reason, earliest retry or None)."""
+    instances = status["xhs_instances"]
+    budget = status["xhs_budget"]
+    limits = budget["task_by_instance"][task]
+    if budget.get("config_error"):
+        return dict.fromkeys(NAMES, ("invalid_config", None))
+    gates = {side: instances[side].get("circuit") or {} for side in NAMES}
+    for gate in gates.values():
+        if gate.get("active") and gate["reason"] in SHARED:
+            return dict.fromkeys(NAMES, (gate["reason"], None))
+    result = {}
+    for side, gate in gates.items():
+        cap = limits[side]
+        if gate.get("active"):
+            reason = gate["reason"]
+            retry = gate.get("retry_at") if reason == "verification" and not gate.get("manual") else None
+            result[side] = (reason, retry)
+        elif cap["remaining"] <= 0:
+            result[side] = ("local_budget", cap.get("retry_at"))
+        else:
+            result[side] = None
+    return result
 
 
 def default(task):
@@ -53,11 +79,18 @@ def choose(db, req, key, now):
     available = req.get("xhs_instances", [primary])
     require(isinstance(available, list) and all(isinstance(x, str) and x in NAMES for x in available),
             "无效的小红书实例")
+    isolated = req.get("xhs_account_isolation") is True
+    if isolated:
+        require(task == "phd_admissions" and len(available) == 1,
+                "隔离账号仅限申博单一账号")
     states = gates(db)
     own, other = states.get(NAMES[primary]), states.get(NAMES[peer(primary)])
     parent, source = req.get("retry_of"), req.get("search_id")
     fresh_lookup = False
-    if parent is not None:
+    if isolated and source is None:
+        require(parent is None, "隔离账号不允许接替请求")
+        slot, via = available[0], "isolated"
+    elif parent is not None:
         require(isinstance(parent, str) and tool in READS and not source, "接替参数无效")
         failed = db.execute("""SELECT c.*,r.instance,r.parent_id,r.search_id,r.route
             FROM calls c JOIN xhs_routes r ON r.call_id=c.id
@@ -89,27 +122,30 @@ def choose(db, req, key, now):
     elif tool == "search_feeds" and peer(primary) in available and not paused(other, now):
         if own and own["reason"] == "timeout" and paused(own, now):
             slot, via = peer(primary), "timeout_standby"
-        elif own and own["reason"] in ("verification", "restricted") and not paused(own, now):
-            # Only a later normal request, once the full shared hold has elapsed.
-            since = dt.datetime.fromtimestamp(own["until_ts"], dt.timezone.utc).isoformat()
-            used = db.execute("""SELECT 1 FROM xhs_routes r JOIN calls c ON c.id=r.call_id
-                WHERE r.preferred=? AND r.route='after_cooldown' AND julianday(c.started)>=julianday(?)
-                AND c.status NOT IN ('cache','blocked','busy','stale') LIMIT 1""", (primary, since)).fetchone()
-            if not used:
-                slot, via = peer(primary), "after_cooldown"
         elif primary not in available and own is None:
             slot, via = peer(primary), "unavailable"
     gate = states.get(NAMES[slot])
-    # Verification / rate / quota holds apply across both transport paths.
     for state in states.values():
-        if state["reason"] in HOLDS and paused(state, now):
+        if state["reason"] in SHARED and paused(state, now):
             gate = state
             break
     cause = req.get("cache_cause")
     require(cause in (None, "cache_only", "needs_live_search", "tool_unavailable"), "未知缓存原因")
-    route = dict(instance=slot, preferred=primary, route=via, parent_id=parent, search_id=source,
+    route = dict(instance=slot, preferred=slot if isolated and source is None else primary, route=via,
+                 parent_id=parent, search_id=source,
                  cache_cause=cause, deep=int(bool(req.get("params", {}).get("load_all_comments"))))
     return route, gate, slot not in available, fresh_lookup
+
+
+def denied_replay(db, slot, key, note):
+    # Resolve only on a successful read by the original account. A different
+    # depth for the same note must not evade a challenged detail request.
+    last = db.execute("""SELECT c.status FROM calls c LEFT JOIN xhs_routes r ON r.call_id=c.id
+        WHERE c.provider='xhs' AND coalesce(r.instance,'A')=?
+        AND (c.cache_key=? OR (?<>'' AND c.note=?))
+        AND c.status IN ('verification','login','success')
+        ORDER BY c.rowid DESC LIMIT 1""", (peer(slot), key, note, note)).fetchone()
+    return last is not None and last[0] != "success"
 
 
 def record(db, call_id, route):
@@ -130,27 +166,56 @@ def status(db, now, circuit_status):
     return results
 
 
-def budget(db, clock, window, per_task, shared):
-    since = (clock - dt.timedelta(seconds=window)).isoformat()
-    counts = {"A": 0, "B": 0}
+def window(db, clock):
+    since = (clock - dt.timedelta(seconds=policy.XHS_WINDOW)).isoformat()
+    # Legacy calls count on A. In-flight calls spend capacity, waiters do not.
+    return db.execute("""SELECT c.started,coalesce(r.instance,'A'),c.task
+        FROM calls c LEFT JOIN xhs_routes r ON r.call_id=c.id
+        WHERE c.provider='xhs' AND c.started>? AND c.status NOT IN ('cache','busy','blocked','stale')
+        UNION ALL SELECT started,instance,task FROM xhs_contacts WHERE started>?
+        ORDER BY 1""", (since,since)).fetchall()
+
+
+def allowance(rows, task, slot):
+    cap = policy.TASKS[task].budget.xhs_limit
+    if not cap:
+        return {"remaining":0, "limited_by":["disabled"]}
+    relevant = {"global": (rows, policy.XHS_SHARED_LIMIT),
+                "instance": ([r for r in rows if r[1] == slot], policy.XHS_INSTANCE_LIMIT),
+                "task": ([r for r in rows if r[2] == task], cap)}
+    left = min(limit-len(events) for events,limit in relevant.values())
+    info = {"remaining":max(0,left)}
+    if left <= 0:
+        # Lowering a cap can require several events to age out. All limits apply.
+        releases = {name:dt.datetime.fromisoformat(events[-limit][0]) +
+                    dt.timedelta(seconds=policy.XHS_WINDOW)
+                    for name,(events,limit) in relevant.items() if len(events)>=limit}
+        info.update(limited_by=list(releases),retry_at=max(releases.values()).isoformat())
+    return info
+
+
+def budget(db, clock):
+    rows = window(db,clock)
+    counts = {"A":0, "B":0}
     tasks = {}
-    for slot, task, count in db.execute("""SELECT coalesce(r.instance,'A'),c.task,count(*)
-            FROM calls c LEFT JOIN xhs_routes r ON r.call_id=c.id
-            WHERE c.provider='xhs' AND c.started>? AND c.status NOT IN ('cache','busy','blocked','stale')
-            GROUP BY 1,2
-            UNION ALL SELECT instance,task,count(*) FROM xhs_contacts
-            WHERE started>? GROUP BY 1,2""", (since,since)):
-        counts[slot] += count
-        tasks[task] = tasks.get(task, 0) + count
-    return dict(window_seconds=window, task_limit=per_task, shared_limit=shared,
-                used_by_instance=counts, used_by_task=tasks, remaining=max(0, shared-sum(counts.values())))
+    for _,slot,task in rows:
+        counts[slot] += 1
+        tasks[task] = tasks.get(task,0)+1
+    limits = {k:v.budget.xhs_limit for k,v in policy.TASKS.items()}
+    effective = {k:allowance(rows,k,default(k)) for k in limits}
+    return dict(window_seconds=policy.XHS_WINDOW, task_limit=max(limits.values()),
+                shared_limit=policy.XHS_SHARED_LIMIT, instance_limit=policy.XHS_INSTANCE_LIMIT,
+                global_concurrency=policy.XHS["global_concurrency"], instance_concurrency=1,
+                task_by_instance={k:{s:allowance(rows,k,s) for s in NAMES} for k in limits},
+                task_limits=limits, used_by_instance=counts, used_by_task=tasks,
+                remaining_by_instance={k:max(0,policy.XHS_INSTANCE_LIMIT-n) for k,n in counts.items()},
+                task_availability=effective, config_error=policy.xhs_config.ERROR,
+                remaining=max(0,policy.XHS_SHARED_LIMIT-len(rows)))
 
 
 def task_budget(db, clock, task):
-    cap = policy.TASKS[task].budget.xhs_limit
-    usage = budget(db, clock, policy.XHS_WINDOW, cap, policy.XHS_SHARED_LIMIT)
-    used = usage["used_by_task"].get(task, 0)
-    return max(0, min(usage["remaining"], cap - used)), used
+    rows = window(db,clock)
+    return allowance(rows,task,default(task))["remaining"], sum(r[2]==task for r in rows)
 
 
 def contact_busy(db, now):
@@ -184,13 +249,16 @@ def contact(db, req, clock, lease):
         return {"status":"blocked","reason":"approval_used"}
     now = clock.timestamp()
     for name, gate in gates(db).items():
-        if name == NAMES[slot] or (gate["reason"] in HOLDS and paused(gate,now)):
+        if name == NAMES[slot] or (gate["reason"] in SHARED and paused(gate,now)):
             return {"status":"blocked","reason":"read_recovery_required"}
     if contact_busy(db,now) or db.execute("""SELECT 1 FROM calls WHERE provider='xhs'
             AND status='running' AND expires>? LIMIT 1""",(now,)).fetchone():
         return {"status":"busy","reason":"in_flight"}
-    if not task_budget(db,clock,task)[0]:
-        return {"status":"blocked","reason":"local_budget"}
+    if policy.xhs_config.ERROR:
+        return {"status":"blocked","reason":"invalid_config"}
+    available = allowance(window(db,clock),task,slot)
+    if not available["remaining"]:
+        return {"status":"blocked","reason":"local_budget",**available}
     db.execute("INSERT INTO xhs_contacts VALUES(?,?,?,?,?,?,?,'running')",
                (approval,fingerprint,task,slot,action,clock.isoformat(),now+lease))
     return {"status":"running"}
@@ -199,16 +267,20 @@ def contact(db, req, clock, lease):
 def pending(db, task):
     # A fresh full read at equal or greater depth resolves a missing detail.
     return [dict(r) for r in db.execute("""WITH gaps AS (
-            SELECT c.note,r.deep,c.started AS last_attempt,r.instance,
+            SELECT c.note,r.deep,x.depth_limit,x.reply_limit,c.started AS last_attempt,r.instance,
                 coalesce(d.reason,r.cache_cause,c.status) AS reason,
-                count(*) OVER (PARTITION BY c.note,r.deep) AS attempts,
-                row_number() OVER (PARTITION BY c.note,r.deep ORDER BY c.started DESC,c.rowid DESC) AS pos
+                count(*) OVER (PARTITION BY c.note,r.deep,x.depth_limit,x.reply_limit) AS attempts,
+                row_number() OVER (PARTITION BY c.note,r.deep,x.depth_limit,x.reply_limit ORDER BY c.started DESC,c.rowid DESC) AS pos
             FROM xhs_routes r JOIN calls c ON c.id=r.call_id LEFT JOIN call_diagnostics d ON d.call_id=c.id
+            LEFT JOIN xhs_reads x ON c.id=x.call_id
             WHERE c.task=? AND c.tool='get_feed_detail'
               AND c.status IN ('blocked','stale','busy','timeout','error','verification','unknown','restricted','login')
               AND coalesce(r.cache_cause,'')!='cache_only'
               AND NOT EXISTS (SELECT 1 FROM calls newer JOIN xhs_routes n ON n.call_id=newer.id
+                  LEFT JOIN xhs_reads y ON newer.id=y.call_id
                   WHERE newer.note=c.note AND newer.task=c.task AND newer.status='success'
-                    AND newer.finished>c.started AND n.deep>=r.deep))
-            SELECT note,deep,last_attempt,instance,reason,attempts FROM gaps WHERE pos=1 ORDER BY last_attempt""",
+                    AND newer.finished>c.started AND n.deep>=r.deep
+                    AND coalesce(y.depth_limit,0)>=coalesce(x.depth_limit,0)
+                    AND coalesce(y.reply_limit,0)>=coalesce(x.reply_limit,0)))
+            SELECT note,deep,depth_limit,reply_limit,last_attempt,instance,reason,attempts FROM gaps WHERE pos=1 ORDER BY last_attempt""",
             (task,))]

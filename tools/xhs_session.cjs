@@ -1,5 +1,5 @@
 // Read-only client for the two locally registered MCPs when a chat has stale tools.
-// JSON on stdin. The MCP session and raw note handles never leave this process.
+// Public JSON on stdin. Only the private DPAPI helper receives raw note handles.
 'use strict';
 const {readFileSync}=require('node:fs');
 const {homedir}=require('node:os');
@@ -70,37 +70,96 @@ function rpc(req){
   return JSON.parse(r.stdout);
 }
 
-async function run(input,urls,invoke=connector,gate=rpc){
+function privateStore(urls,task){
+  return req=>{
+    const binding=urls[req.instance==='A'?'xiaohongshu':'xiaohongshu_b'];
+    if(!binding||!process.env.LOCALAPPDATA)return null;
+    const python=join(process.env.LOCALAPPDATA,'CodexResearchMCP','venv','Scripts','python.exe');
+    const p=spawnSync(python,['-B','-I','-X','utf8',join(__dirname,'xhs_vault.py'),'pipe'],
+      {input:JSON.stringify({...req,binding,task}),encoding:'utf8',windowsHide:true,timeout:8000});
+    if(p.status!==0)return null;
+    try{return JSON.parse(p.stdout)}catch{return null}
+  };
+}
+function evidence(req){
+  const p=spawnSync('python',['-B','-X','utf8',join(__dirname,'research.py')],
+    {input:JSON.stringify(req),encoding:'utf8',windowsHide:true,maxBuffer:8000000});
+  if(p.status!==0)throw Error('research receipt unavailable');
+  return JSON.parse(p.stdout);
+}
+
+async function run(input,urls,invoke=connector,gate=rpc,store=null,sink=evidence){
   const io={};
   for(const [name,url] of Object.entries(urls)){
     const fn=invoke(url);
     for(const tool of reads)io['mcp__'+name+'__'+tool]=args=>fn(tool,args);
   }
-  const client=bridge(input.task,io,input.announcement_gap,gate);
+  if(input.op==='research'){
+    if(input.task==='phd_admissions')throw Error('use the PhD runner');
+    const {task,announcement_gap,tool}=input;
+    if(!['search_feeds','get_feed_detail'].includes(tool))throw Error('public read required');
+    const rpcWithCapture=req=>gate(req);
+    rpcWithCapture.capture=(ticket,info,detail,tool_bytes)=>{
+      try{
+        sink({op:'_capture',task,announcement_gap,id:ticket.id,kind:detail?'detail':'search',
+          items:info.items,comments:info.comments||[],partial:!!info.partial||info.status==='partial',tool_bytes});
+      }catch{
+        gate({op:'end',id:ticket.id,status:'unknown'});
+        throw Error('evidence_write_failed');
+      }
+    };
+    const result=await run({...input,op:'read'},urls,invoke,rpcWithCapture,store);
+    if(result.nativeOnly)return {status:'tool_unavailable'};
+    if(!['success','partial','cache','stale'].includes(result.status))return result;
+    return sink({op:'_project',task,announcement_gap,result,hint:input.hint,name:input.name});
+  }
+  const client=bridge(input.task,io,input.announcement_gap,gate,null,store);
+  if(input.op==='token_stats'&&store){
+    const policy=await client.policy();
+    if(!policy.tools.xhs||policy.xhs_gaps.length&&!policy.xhs_gaps.includes(input.announcement_gap))
+      return {status:'skipped'};
+    return {A:store({op:'stats',instance:'A'}),B:store({op:'stats',instance:'B'})};
+  }
+  if(input.op==='read'){
+    if(!['search_feeds','get_feed_detail'].includes(input.tool))throw Error('read only');
+    if(!Object.keys(urls).length)return {nativeOnly:true};
+    const opts=input.options||{};
+    if(opts.source&&(!/^[ab]$/i.test(opts.source.instance)||!/^([a-f0-9]{32})$/.test(opts.source.id)))throw Error('invalid source');
+    return client.call('xhs',input.tool,input.args,{level:opts.level,wait:opts.wait,cacheProfile:opts.cacheProfile,
+      noRetry:opts.noRetry,source:opts.source});
+  }
   if(input.op==='login')return client.call('xhs','check_login_status');
   if(input.op==='gaps')return client.gaps();
   if(input.op!=='search'||typeof input.keyword!=='string'||!input.keyword.trim())throw Error('search required');
   if(input.details!==undefined&&(!Array.isArray(input.details)||input.details.some(
     x=>!(Number.isInteger(x)&&x>=0)&&!(typeof x==='string'&&/^[a-f0-9]{24}$/i.test(x)))))throw Error('invalid selection');
-  const search=await client.search(input.keyword,input.filters||{});
+  const options={cacheProfile:input.cacheProfile,wait:input.wait};
+  if(store&&!input.profile&&input.details?.length===1&&typeof input.details[0]==='string'){
+    const id=input.details[0];
+    const first=await client.detail(id,input.deep??false,options);
+    if(first.reason!=='needs_live_search'||first.paused)
+      return {search:{status:'skipped',reason:'direct_detail'},details:[first]};
+  }
+  const search=await client.search(input.keyword,input.filters||{},'',options);
   const result={search,details:[]};
   if(!['success','partial','cache'].includes(search.status))return result;
   for(const target of [...new Set(input.details||[])]){
     const items=search.payload?.items||[];
     const item=Number.isInteger(target)?items[target]:items.find(it=>it.id===target);
     if(!item){result.details.push({status:'skipped',reason:'not_in_results'});continue}
-    const detail=input.profile===true?await client.profile(item.id):await client.detail(item.id,input.deep===true);
+    const detail=input.profile===true?await client.profile(item.id):await client.detail(item.id,input.deep??false,options);
     result.details.push(detail);
     if(!['success','partial','cache'].includes(detail.status))break;
   }
   return result;
 }
-module.exports={run,endpoints};
+module.exports={run,endpoints,connector,privateStore};
 if(require.main===module){
   (async()=>{
     const input=JSON.parse(readFileSync(0,'utf8').replace(/^\uFEFF/,''));
     const config=readFileSync(join(process.env.CODEX_HOME||join(homedir(),'.codex'),'config.toml'),'utf8');
-    const result=await run(input,endpoints(config));
+    const urls=endpoints(config);
+    const result=await run(input,urls,connector,rpc,privateStore(urls,input.task));
     console.log(JSON.stringify(result));
   })().catch(()=>{console.error('PSM 本机小红书调用未完成，请核对输入、注册及调度状态。');process.exitCode=1});
 }

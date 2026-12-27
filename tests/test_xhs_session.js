@@ -60,8 +60,8 @@ async function native(task,primary,backup,kind){
     assert.deepEqual(log,[primary+'S']);
     if(kind==='verify'){
       const next=await bridge(task===bank?phd:bank,io,'',gate).search('另一个任务');
-      assert.equal(next.reason,'verification');
-      assert.equal(log.length,1);
+      assert.equal(next.status,'success');
+      assert.deepEqual(log,[primary+'S',backup+'S']);
     }
     return;
   }
@@ -84,8 +84,9 @@ async function native(task,primary,backup,kind){
   assert.deepEqual(log,kind==='detail'?[primary+'S',primary+'D',backup+'S',backup+'D']:
     [primary+'S',backup+'S',backup+'D']);
   const another=bridge(task===bank?phd:bank,io,'',gate);
-  assert.equal((await another.detail(note,true)).status,'cache');
-  assert.equal((await another.detail(note,false)).reason,'needs_live_search');
+  assert.equal((await another.detail(note,'standard')).status,'cache');
+  assert.equal((await another.detail(note,false)).reused_depth,true);
+  if(task===bank)assert.equal((await another.detail(note,'deep')).reason,'needs_live_search');
   assert.equal((await m.gaps()).length,0);
 }
 
@@ -192,7 +193,39 @@ async function contacts(){
   assert.equal(sent[1].comment_id,'c1');
   assert.equal((await client.status()).xhs_budget.used_by_task[phd],5);
 }
+async function commentDepth(){
+  const gate=fresh(), calls=[];
+  const io={
+    mcp__xiaohongshu_b__search_feeds:async()=>search('B'),
+    mcp__xiaohongshu_b__get_feed_detail:async args=>{
+      calls.push([args.limit,args.reply_limit]);
+      assert.equal(args.click_more_replies,true);
+      const list=Array.from({length:60},(_,i)=>({id:'root'+i,content:'测试长段落'.repeat(40),
+        subComments:[{id:'sub'+i,content:'楼中楼'+i}]}));
+      return response({data:{note:{noteId:note,desc:'长评论测试',interactInfo:{commentCount:120}},
+        comments:{list}}});
+    }
+  };
+  const ops=[];
+  const client=bridge(phd,io,'',req=>{
+    assert(Buffer.byteLength(JSON.stringify(req))<=18000);
+    ops.push(req.op);
+    return gate(req);
+  });
+  await client.search('公开样例');
+  const detail=await client.detail(note,true);
+  assert.equal(detail.status,'success');
+  assert.deepEqual(calls,[[60,25]]);
+  assert(ops.filter(op=>op==='xhs_chunk').length>1);
+  assert.deepEqual(detail.payload.coverage,{top_level:60,replies:60,total:120,reported:120,complete:true});
+  assert.equal(detail.payload.comments.at(-1).parent_id,'root59');
+  const cached=await bridge(bank,io,'',gate).detail(note,'focused');
+  assert.equal(cached.reused_depth,true);
+  assert.equal(cached.delta.new.length,120);
+  assert.equal((await client.status()).xhs_budget.used_by_instance.B,2);
+}
 async function main(){
+  await commentDepth();
   for(const [task,primary,backup] of [[phd,'B','A'],[bank,'A','B']]){
     for(const kind of ['detail','search','verify','connect','double','wrong','unknown'])
       await native(task,primary,backup,kind);

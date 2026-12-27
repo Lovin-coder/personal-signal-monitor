@@ -35,6 +35,21 @@
 !/workflows/outages.md
 !/workflows/note-watch.md
 
+# The task planner and synthetic tests are shared. Desktop bindings, the
+# active campaign runbook and host-only integration tests belong to the private copy.
+/docs/申博持续调研.md
+/tools/phd_run.py
+/tools/phd_ops.py
+/tools/phd_stop.py
+/tools/phd_host.cjs
+/tests/phd_command_check.py
+/tests/phd_public_only_check.py
+/tests/test_phd_run.py
+/tests/test_phd_ops.py
+/tests/test_phd_stop.py
+/tests/test_phd_intervals.py
+/tests/test_phd_scheduler_host.py
+
 # Development
 __pycache__/
 *.py[cod]

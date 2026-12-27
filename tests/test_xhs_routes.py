@@ -38,7 +38,7 @@ class DualRoutes(unittest.TestCase):
                              payload={"items":[{"id":NOTE,"title":"测试"}]}, **opts)
 
     def test_budget_cache_lock_and_scopes(self):
-        self.assertEqual((gate.XHS_WINDOW,gate.XHS_TASK_LIMIT,gate.XHS_SHARED_LIMIT),(1800,12,18))
+        self.assertEqual((gate.XHS_WINDOW,gate.XHS_TASK_LIMIT,gate.XHS_SHARED_LIMIT),(1800,14,30))
         with ThreadPoolExecutor(2) as pool:
             both=list(pool.map(self.begin,[A,B]))
         self.assertCountEqual([x["status"] for x in both], ["busy","running"])
@@ -46,21 +46,22 @@ class DualRoutes(unittest.TestCase):
         first,second=(A,B) if ticket["instance"]=="A" else (B,A)
         self.end(ticket)
         self.assertEqual(self.begin(second)["status"],"cache")
-        for i in range(11):
+        cap = gate.policy.TASKS[first].budget.xhs_limit
+        for i in range(cap-1):
             self.end(self.begin(first,"one"+str(i)))
         self.assertEqual(self.begin(first,"new")["reason"],"local_budget")
-        for i in range(6):
+        for i in range(30-cap):
             self.end(self.begin(second,"two"+str(i)))
         self.assertEqual(self.begin(second,"other")["reason"],"local_budget")
         stats=self.dispatch("status")["xhs_budget"]
         self.assertEqual(stats["remaining"],0)
-        self.assertEqual(stats["used_by_task"],{first:12,second:6})
-        self.assertEqual(sum(stats["used_by_instance"].values()),18)
+        self.assertEqual(stats["used_by_task"],{first:cap,second:30-cap})
+        self.assertEqual(sum(stats["used_by_instance"].values()),30)
         self.move(1801)
         self.assertEqual(self.begin("public_search_manual","manual")["instance"],"B")
 
     def test_retry_spends_last_slot_cannot_recurse_or_replay(self):
-        for i in range(11):
+        for i in range(15):
             self.end(self.begin(B,str(i)))
         x=self.begin(B)
         self.end(x,"timeout")
@@ -77,7 +78,7 @@ class DualRoutes(unittest.TestCase):
         self.assertRaises(ValueError,self.begin,A,"urgent",retry_of=replacement["id"])
         self.assertRaises(ValueError,self.begin,A,"urgent",retry_of=x["id"])
 
-    def test_shared_hold_and_only_one_later_handoff_both_directions(self):
+    def test_account_hold_and_denied_replay_both_directions(self):
         for task,primary,other,backup in [(A,"A",B,"B"),(B,"B",A,"A")]:
             with self.subTest(primary=primary):
                 self.db = self.db.with_name(primary+".sqlite3")
@@ -85,21 +86,37 @@ class DualRoutes(unittest.TestCase):
                 self.end(x,"verification")
                 self.assertRaises(ValueError,self.begin,task,retry_of=x["id"])
                 self.move(1799)
-                self.assertEqual(self.begin(other,"new")["reason"],"verification")
+                self.assertEqual(self.begin(task,"other")["reason"],"verification")
+                self.assertEqual(self.begin(other)["reason"],"account_bound_request")
+                independent=self.begin(other,"new")
+                self.assertEqual(independent["instance"],backup)
+                self.end(independent)
                 self.move(1)
-                replacement=self.begin(task,"new")
-                self.assertEqual((replacement["instance"],replacement["route"]),(backup,"after_cooldown"))
-                self.assertEqual(self.begin(task,"other")["status"],"busy")
-                self.end(replacement)
-                state=self.dispatch("status")
-                self.assertTrue(state["xhs_instances"][primary]["circuit"])
-                self.assertFalse(state["outages"][0]["recovered_at"])
-                self.move(2)
-                probe=self.begin(task,"other")
+                self.assertEqual(self.begin(other)["reason"],"account_bound_request")
+                self.assertFalse(self.dispatch("status")["outages"][0]["recovered_at"])
+                probe=self.begin(task)
                 self.assertEqual(probe["instance"],primary)
                 self.end(probe)
                 self.assertTrue(self.dispatch("status")["outages"][0]["recovered_at"])
                 self.assertFalse(self.dispatch("status")["circuits"])
+
+    def test_detail_verification_cannot_change_depth_and_account(self):
+        def detail(task,deep):
+            return self.begin(task,tool="get_feed_detail",params={"feed_id":NOTE,"load_all_comments":deep})
+        self.end(detail(A,False),"verification")
+        self.assertEqual(detail(B,True)["reason"],"account_bound_request")
+
+    def test_shared_limits_and_local_login(self):
+        for reason in ("restricted","quota","login"):
+            self.db=self.db.with_name(reason+".db")
+            self.end(self.begin(A),reason)
+            self.assertEqual(self.begin(A,"new")["reason"],reason)
+            b=self.begin(B,"other",xhs_instances=["B"],xhs_account_isolation=True)
+            if reason=="login":
+                self.end(b)
+                self.assertEqual(self.begin(B)["reason"],"account_bound_request")
+            else:
+                self.assertEqual(b["reason"],reason)
 
     def test_two_outage_causes_dedupe_and_recover_separately(self):
         self.end(self.begin(A),"verification")
@@ -135,7 +152,7 @@ class DualRoutes(unittest.TestCase):
         self.end(self.begin(B),"timeout")
         counts=self.dispatch("status")["xhs_budget"]
         self.assertEqual(counts["used_by_instance"],{"A":1,"B":1})
-        self.assertEqual(counts["remaining"],16)
+        self.assertEqual(counts["remaining"],28)
         self.move(61)
         self.end(self.begin(B,tool="check_login_status",params={}))
         self.assertEqual(self.dispatch("status")["xhs_instances"]["B"]["circuit"]["reason"],"timeout")
@@ -143,12 +160,12 @@ class DualRoutes(unittest.TestCase):
     def test_stale_is_only_history_during_verification(self):
         self.end(self.begin(B))
         self.move(1801)
-        self.end(self.begin(A,"fail"),"verification")
+        self.end(self.begin(B,"fail"),"verification")
         old=self.begin(B)
         self.assertEqual((old["status"],old["reason"]),("stale","verification"))
         self.assertNotIn("delta",old)
         self.assertEqual(self.begin(B,"unrelated")["status"],"blocked")
-        self.assertEqual(self.dispatch("status")["xhs_budget"]["remaining"],17)
+        self.assertEqual(self.dispatch("status")["xhs_budget"]["remaining"],29)
 
     def test_contact_respects_task_account_holds_and_one_use_under_contention(self):
         args=dict(task=B,approval="a"*64,request_hash="b"*64,instance="B",action="comment")
@@ -162,7 +179,7 @@ class DualRoutes(unittest.TestCase):
         self.assertEqual(self.begin(A)["status"],"busy")
         self.move(gate.LEASE+1)
         self.assertEqual(reserve()["reason"],"approval_used")
-        self.end(self.begin(A),"verification")
+        self.end(self.begin(A),"restricted")
         self.assertEqual(reserve(approval="c"*64)["reason"],"read_recovery_required")
         self.assertEqual(self.dispatch("status")["xhs_budget"]["used_by_task"],{A:1,B:1})
 

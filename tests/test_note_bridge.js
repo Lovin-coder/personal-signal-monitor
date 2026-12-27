@@ -56,13 +56,18 @@ async function run(){
   assert.equal(reads,1);
   // A new version arrives in the other depth while the deep entry is still fresh.
   body=first+' 二编：已收到 offer';
-  const b=await bank.detail(key);
+  assert.equal((await bank.detail(key)).reused_depth,true);
+  const b=await bank.detail(key,'focused');
   assert.equal(b.post.revision,2);
   assert.equal(lastMeta.body_hash,hash(body.normalize('NFKC')));
   assert.equal(a.payload.items[0].summary,b.payload.items[0].summary);
   assert(b.post.after.tail.includes('offer'));
   assert(!b.post.before.tail.includes('offer'));
-  assert.equal((await win.detail(key,true)).status,'blocked');
+  const updated=await win.detail(key,true);
+  assert.equal(updated.status,'cache');
+  assert.equal(updated.origin,b.id);
+  assert.equal(updated.payload.note_revision,2);
+  assert.equal((await win.detail(key,'deep')).status,'blocked');
   assert.equal((await win.plan()).pending.length,2);
   assert.equal((await bank.plan()).pending.length,2);
   assert.equal(reads,2);

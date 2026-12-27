@@ -64,7 +64,7 @@ def answer(data, error=False):
         type='text',text=json.dumps(data, ensure_ascii=False))])
 
 
-def rows(provider, tool, data, task):
+def rows(provider, tool, data, task, *, preserve=False):
     if provider in ('baidu', 'baidu_fetch'):
         payload = data.get('data', data)
         if not isinstance(payload,dict):
@@ -91,14 +91,19 @@ def rows(provider, tool, data, task):
             continue
         published=next((row.get(k) for k in ('published_at','published_date','publish_time','date')
                         if isinstance(row.get(k),(str,int))),None)
-        item={'url':url,'title':title[:400] if isinstance(title,str) else '',
-              'summary':text[:60000 if tool in ('tavily_extract','baidu_web_fetch') else 12000]}
+        item={'url':url,'title':title if isinstance(title,str) else '', 'summary':text}
+        if not preserve:
+            item['title']=item['title'][:400]
+            item['summary']=text[:60000 if tool in ('tavily_extract','baidu_web_fetch') else 12000]
         if published is not None:
             item['published_at']=published
         items.append(item)
     partial=bool(data.get('failed_results')) or any(not isinstance(row,dict) for row in found)
     if tool == 'baidu_web_fetch':
-        partial = partial or not items or any(len(row.get('content') or '') > 60000 for row in found if isinstance(row, dict))
+        partial = partial or not items or (not preserve and any(len(row.get('content') or '') > 60000 for row in found if isinstance(row, dict)))
+    if preserve:
+        partial = partial or len(found)!=len(items) or any(
+            row.get("truncated") or row.get("has_more") for row in found if isinstance(row,dict))
     result={'items':items,'partial':partial}
     used=data.get('usage')
     if isinstance(used,dict) and type(used.get('credits')) is int and used['credits']>=0:
@@ -108,7 +113,7 @@ def rows(provider, tool, data, task):
     return result
 
 
-def live(provider, tool, params, task):
+def live(provider, tool, params, task, *, preserve=False):
     secret=get('baidu' if provider == 'baidu_fetch' else provider)
     if not secret:
         raise SearchFailure('error','NO_AUTH')
@@ -131,7 +136,9 @@ def live(provider, tool, params, task):
                 data=tavily_search(client,params)
             else:
                 data=tavily_extract(client,params,[clean_url(u) for u in params['urls']])
-        result=rows(provider,tool,data,task)
+        result=rows(provider,tool,data,task,preserve=preserve)
+        if preserve:
+            result["tool_bytes"]=len(json.dumps(data,ensure_ascii=False,separators=(",",":")).encode())
         if secret in json.dumps(result,ensure_ascii=False):
             raise SearchFailure('error','INVALID_RESPONSE')
         return result

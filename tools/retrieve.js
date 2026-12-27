@@ -1,7 +1,9 @@
 (// Load as a function in Codex Code Mode. Each instance lasts for one exec cell.
-// Only sanitized public fields cross the RPC boundary; ephemeral handles stay here.
-(task, io = tools, announcementGap = '', localRpc = null, contactHost = null) => {
+// Public RPCs never carry access credentials. Local note reads use the private client.
+(task, io = tools, announcementGap = '', localRpc = null, contactHost = null, vault = null) => {
   const handles = new Map();
+  const localReads=!localRpc&&!contactHost&&typeof tools!=='undefined'&&io===tools&&typeof io.exec_command==='function';
+  const searchSources=new Map();
   const authors = new Map();
   const xhsNames = {A:'mcp__xiaohongshu__', B:'mcp__xiaohongshu_b__'};
   const localAvailability = new Map();
@@ -20,9 +22,14 @@
     if(bytes.length>18000)throw Error("PSM input too large");
     if(localRpc)return localRpc(req);
     const cmd="$OutputEncoding=[Text.UTF8Encoding]::new($false);[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('"+b64(bytes)+"')) | python -B -X utf8 personal-signal-monitor/run_psm.py retrieval rpc";
-    const r=await io.exec_command({cmd,max_output_tokens:30000,yield_time_ms:30000});
+    let r=await io.exec_command({cmd,max_output_tokens:260000,yield_time_ms:30000});
+    let output=r.output||'';
+    while(Number.isInteger(r.session_id)){
+      r=await io.write_stdin({session_id:r.session_id,chars:'',yield_time_ms:20000,max_output_tokens:260000});
+      output+=r.output||'';
+    }
     let result;
-    try { result=JSON.parse(r.output); } catch { /* Never echo process output. */ }
+    try { result=JSON.parse(output); } catch { /* Never echo process output. */ }
     if(r.exit_code===0 && result!=null)return result;
     if(result?.error==='RouteRejected' && req.op==='begin'){
       if(result.reason==='provider_disabled')return {status:'skipped',reason:'provider_disabled'};
@@ -139,16 +146,26 @@
       date:stamp(x.date)
     };
   }
-  function project(data) {
+  function project(data,chunked=false) {
     const payload={items:[],comments:[],partial:!!data.partial};
     let remaining=14600;
     for (const sub of ['items','comments']){
-      const rows=data[sub]||[];
+      let rows=data[sub]||[];
+      if(chunked&&sub==='comments'){
+        // Limit the result like the Python projector. The transport below
+        // chunks only sanitized comments, never a credential or raw reply.
+        if(rows.length>300){rows=rows.slice(0,300);payload.partial=true}
+        remaining=Infinity;
+      }
       for(const [index,x] of rows.entries()){
         const a={id:ident(x.id),date:typeof x.date==='number'?x.date:scrub(x.date,40)};
         if(sub==='items')Object.assign(a,{title:scrub(x.title,160),author:scrub(x.author,52),
           summary:scrub(x.summary),url:publicURL(x.url),comment_count:Number.isInteger(x.comment_count)?x.comment_count:undefined});
-        else Object.assign(a,{parent_id:ident(x.parent_id),text:scrub(x.text,390)});
+        else {
+          const cleaned=scrub(x.text,481);
+          if(cleaned.length>480||(x.parent_id&&!ident(x.parent_id)))payload.partial=true;
+          Object.assign(a,{parent_id:ident(x.parent_id),text:cleaned.slice(0,480)});
+        }
         if(data.searchRows && sub==='items'){
           Object.assign(a,{published_at:x.published_at,created_at:x.created_at,edited_at:x.edited_at,
             date:x.date,date_kind:x.date!==undefined?'unspecified':undefined});
@@ -174,6 +191,33 @@
       }
     }
     return payload;
+  }
+  async function finishRead(ticket,info,cost,detail,raw){
+    // Opt-in, process-local sink. No raw tool envelope on the CLI or shell.
+    if(localRpc?.capture && ['success','partial'].includes(info.status)){
+      await localRpc.capture(ticket,info,detail,utf8(JSON.stringify(raw)).length);
+    }
+    const payload=project(info,detail);
+    const req={op:'end',id:ticket.id,status:info.status,error_code:info.error_code,
+      payload,note_meta:info.note_meta,...cost};
+    if(detail&&utf8(JSON.stringify(req)).length>17000){
+      const comments=payload.comments;
+      payload.comments=[];
+      let part=0,group=[],size=0;
+      async function flush(){
+        const result=await rpc({op:'xhs_chunk',task,id:ticket.id,part,comments:group});
+        if(result.part!==part)throw Error("PSM comment transfer failed");
+        part++;group=[];size=0;
+      }
+      for(const row of comments){
+        const n=utf8(JSON.stringify(row)).length+2;
+        if(size+n>15000)await flush();
+        group.push(row);size+=n;
+      }
+      if(group.length)await flush();
+      req.parts=part;
+    }
+    return rpc(req);
   }
   function failure(s){
     if(/未登录|未登陆|请先登[录陆]|已退出登[录陆]|登[录陆](?:状态)?(?:已)?(?:失效|过期)|not logged|login required|session expired/i.test(s))return 'login';
@@ -211,7 +255,15 @@
     const data=d?.data??d?.Data??d;
     const msg=d?.error?.message||d?.message||str;
     if(r?.isError||d?.isError||d?.success===false||d?.error||(!d&&/^(?:错误|Error|Internal Error|失败|❌|访问受限|安全验证|需要验证|请先登录|验证码|触发风控|登录失效|操作频繁|登录状态异常|未登录|已退出登录|登录已过期|登录过期)/i.test(str.trim())))
-      return {status:failure(msg)};
+      {
+        const status=failure(msg);
+        if(p==='xhs'&&t==='get_feed_detail'&&status==='error'){
+          const invalidNote=/xsec[_ ]?token.{0,15}(?:过期|失效|无效|expired|invalid)|(?:invalid|expired) xsec[_ ]?token/i.test(msg)?'invalid':
+            /笔记不可访问|笔记暂时无法浏览|暂时无法浏览该笔记/.test(msg)?'unavailable':null;
+          if(invalidNote)return {status,invalidNote};
+        }
+        return {status};
+      }
     if(p==='xhs'){
       if((t==='search_feeds'||t==='user_profile')&&Array.isArray(data?.feeds)){
         if(!data.feeds.length&&failure(msg)!=='error')return {status:failure(msg)};
@@ -302,8 +354,45 @@
       if(!params.load_all_comments){delete params.limit;delete params.click_more_replies;delete params.reply_limit;delete params.scroll_speed}
     }
     const xhs=provider==='xhs';
+    if(localReads&&xhs&&['search_feeds','get_feed_detail'].includes(tool)&&!options.cacheOnly&&!options.interactive&&!handles.has(params.feed_id)){
+      const local=await session({op:'read',tool,args:params,options:{
+        level:options.level,wait:options.wait,cacheProfile:options.cacheProfile,noRetry:options.noRetry,
+        source:tool==='get_feed_detail'?searchSources.get(params.feed_id):undefined
+      }});
+      if(!local?.nativeOnly){
+        if(tool==='search_feeds'&&['success','partial'].includes(local.status)){
+          for(const item of local.payload?.items||[])searchSources.set(item.id,{id:local.id,instance:local.instance,query:params});
+        }
+        return local
+      }
+    }
     const profile=xhs&&tool==='user_profile';
-    const handle=profile?authors.get(args.user_id):xhs&&tool==='get_feed_detail'?handles.get(args.feed_id):null;
+    let handle=profile?authors.get(args.user_id):xhs&&tool==='get_feed_detail'?handles.get(args.feed_id):null;
+    let saved=null;
+    if(vault&&xhs&&tool==='get_feed_detail'&&!handle&&!options.cacheOnly&&/^[a-f0-9]{24}$/.test(params.feed_id)){
+      const policy=await rpc({op:'policy',task});
+      if(policy.tools?.xhs?.includes(tool)&&(!policy.xhs_gaps.length||policy.xhs_gaps.includes(announcementGap))){
+        let slot=options.source?.instance||policy.xhs_primary;
+        let origin=options.source?.id;
+        if(!options.source){
+          const candidates={};
+          for(const side of ['A','B'])candidates[side]=vault({op:'lookup',instance:side,note:params.feed_id});
+          const origins=Object.values(candidates).map(x=>x?.origin).filter(Boolean);
+          if(origins.length){
+            const source=await rpc({op:'xhs_note_source',task,note:params.feed_id,origins,announcement_gap:announcementGap});
+            if(source?.id&&candidates[source.instance]?.origin===source.id){
+              slot=source.instance;
+              origin=source.id;
+            }
+          }
+          saved=candidates[slot];
+        }else saved=vault({op:'lookup',instance:slot,note:params.feed_id});
+        if(saved?.version){
+          handle={instance:slot,searchId:origin};
+          if(options.source?.id)handle.query=options.source.query
+        }else saved=null;
+      }
+    }
     const canRead=(!profile&&tool!=='get_feed_detail')||!!handle;
     const available=xhs?Object.keys(xhsNames).filter(k=>typeof io[xhsNames[k]+tool]==='function'):undefined;
     let fn=provider==='web'?io.web__run:io[prefixes[provider]+tool];
@@ -313,9 +402,12 @@
     const scope=provider==='baidu'&&tool==='baidu_web_fetch'?'baidu_fetch':provider;
     const ticket=await rpc({op:'begin',task,provider:scope,tool,params,announcement_gap:announcementGap,
       ...(xhs?{xhs_instances:available,search_id:handle?.searchId,retry_of:options.retryOf,
+        wait:options.wait!==false&&!options.retryOf,reuse_depth:true,comment_level:options.level,
+        cache_profile:options.cacheProfile??(['bank_and_cmb_internship','winter_internship'].includes(task)?'live':'standard'),
         cache_cause:options.cacheOnly?'cache_only':missing?'tool_unavailable':!canRead?'needs_live_search':undefined}:{}),
       tool_missing:missing&&!options.cacheOnly,cache_only:missing||!canRead||!!options.cacheOnly});
     if(ticket.status!=='running'){
+      if(!canRead&&ticket.reason==='needs_live_search')return ticket;
       if(ticket.reason==='cache_only')ticket.reason=missing?'tool_unavailable':!canRead?'needs_live_search':'cache_only';
       return ticket;
     }
@@ -326,11 +418,16 @@
         fn=io[xhsNames[ticket.instance]+tool];
         if(!fn || (handle && handle.instance!==ticket.instance))throw Error('XHS route mismatch');
       }
+      if(saved){
+        const h=vault({op:'read',instance:ticket.instance,note:params.feed_id,version:saved.version});
+        if(!h?.token)throw Error('private handle unavailable');
+        handle.token=h.token;
+      }
       const actual=profile?{user_id:args.user_id,tab:'note',xsec_token:handle.profileToken}:
-        handle?{...args,xsec_token:handle.token}:
+        handle?{...args,...ticket.detail_params,xsec_token:handle.token}:
         ['baidu','tavily'].includes(provider)?{...args,psm_call_id:ticket.id}:args;
       r=await fn(actual);
-      info=providerError(provider,r)||decode(provider,tool,args,r,newHandles);
+      info=providerError(provider,r)||decode(provider,tool,actual,r,newHandles);
     }catch(e){
       const code=e?.error_code??e?.error?.code??e?.status??e?.response?.status??e?.code;
       info=providerError(provider,{isError:true,structuredContent:{code,message:e?.message}})||
@@ -340,12 +437,25 @@
         info.error_code='CONNECT_FAILED';
     }
     const cost=usage(r);
-    const result=await rpc({op:'end',id:ticket.id,status:info.status,error_code:info.error_code,
-      payload:project(info),note_meta:info.note_meta,...cost});
+    const result=await finishRead(ticket,info,cost,xhs&&tool==='get_feed_detail',r);
     // Never serialize raw responses or the note handles into history or cache.
     if(!xhs&&options.onLive&&['success','partial'].includes(result.status))options.onLive(r);
     if(!xhs)return {...result,...cost};
-    const routed={...result,preferred:ticket.preferred,route:ticket.route};
+    const routed={...result,preferred:ticket.preferred,route:ticket.route,wait_ms:ticket.wait_ms};
+    if(vault&&tool==='search_feeds'&&newHandles.size&&['success','partial'].includes(result.status)){
+      const summary=vault({op:'save',instance:ticket.instance,call:ticket.id,
+        items:[...newHandles].map(([id,h])=>[id,h.token])});
+      if(!summary)routed.privateCache='unavailable';
+    }
+    if(vault&&result.status==='login'&&!saved)vault({op:'clear',instance:ticket.instance});
+    if(saved&&handle?.instance===ticket.instance&&(!options.source?.id||info.invalidNote||result.status==='login')){
+      let outcome=result.status;
+      if(result.status==='error'&&info.invalidNote)outcome=info.invalidNote;
+      const recorded=vault({op:'result',instance:ticket.instance,note:params.feed_id,
+        version:saved.version,outcome,call:ticket.id,direct:!options.source});
+      routed.privateCache=recorded?.recorded?outcome:'unrecorded';
+      if(['invalid','unavailable'].includes(outcome))routed.needs_relocation=true;
+    }
     if(['success','partial'].includes(result.status)){
       for(const [id,info] of newHandles){
         const live={...info,instance:ticket.instance,searchId:ticket.id,query:params};
@@ -357,7 +467,7 @@
     }
     const other=ticket.instance==='A'?'B':'A';
     if((result.status!=='timeout'&&result.error_code!=='CONNECT_FAILED')||
-       options.noRetry||options.retryOf||ticket.instance!==ticket.preferred||
+       (saved&&!handle.query)||options.noRetry||options.retryOf||ticket.instance!==ticket.preferred||
        !available.includes(other)||!['search_feeds','get_feed_detail'].includes(tool))return routed;
     // A second *admitted* search. Never move a search credential between sessions.
     if(handle && typeof io[xhsNames[other]+'search_feeds']!=='function')return routed;
@@ -367,43 +477,82 @@
     const next=handles.get(args.feed_id);
     if(next?.instance!==other||next.searchId!==handoff.id)
       return {...routed,relocation:{id:handoff.id,instance:handoff.instance,status:handoff.status},needs_review:true};
-    const detail=await call('xhs',tool,args,{noRetry:true});
+    const detail=await call('xhs',tool,args,{...options,noRetry:true});
     return {...detail,previous,relocated_by:handoff.id};
   }
-  async function search(keyword, filters={}, fallbackQuery=''){
-    const first=await call('xhs','search_feeds',{keyword,filters});
+  async function search(keyword, filters={}, fallbackQuery='',options={}){
+    const first=await call('xhs','search_feeds',{keyword,filters},options);
     if(first.status==='skipped')return first;
     if(!fallbackQuery||['success','cache'].includes(first.status)||first.payload?.items?.length&&first.status==='partial')return first;
     // A separately authored public query only. Do not retry a blocked site.
     if(/小红书|xiaohongshu|xhslink/i.test(fallbackQuery))return first;
     return {...first,fallback:await call('web','search',{search_query:[{q:fallbackQuery}],response_length:'short'})};
   }
-  const detail=(feed_id,deep=false)=>call('xhs','get_feed_detail',deep?
-    {feed_id,load_all_comments:true,limit:20,click_more_replies:true,reply_limit:8,scroll_speed:'normal'}:
-    {feed_id,load_all_comments:false});
+  const detail=(feed_id,deep=false,options={})=>{
+    if(![false,true,'standard','focused','deep'].includes(deep))throw Error("Unknown comment level");
+    return call('xhs','get_feed_detail',{feed_id,load_all_comments:!!deep},
+      {...options,level:deep===true?'auto':deep||undefined});
+  };
   // Old chats may see just A. Run the entire read in one local process so that
   // credentials never travel through shell input, stdout or across instances.
-  async function xhsBatch(keyword,{filters={},details=[],deep=false,profile=false}={}){
+  async function xhsBatch(keyword,{filters={},details=[],deep=false,profile=false,cacheProfile,wait}={}){
     if(typeof keyword!=='string'||!keyword.trim()||!Array.isArray(details)||
        details.some(x=>!(Number.isInteger(x)&&x>=0)&&!(typeof x==='string'&&/^[a-f0-9]{24}$/i.test(x))))
       throw Error('Invalid public query');
-    const json=JSON.stringify({task,op:'search',announcement_gap:announcementGap,keyword,filters,details,deep,profile});
+    return session({op:'search',keyword,filters,details,deep,profile,cacheProfile,wait})
+  }
+  async function session(input){
+    return subprocess(input,'node personal-signal-monitor/tools/xhs_session.cjs');
+  }
+  // Opt-in only. Legacy call/search/detail and the leased PhD host keep their contracts.
+  async function research(req){
+    if(task==='phd_admissions')throw Error('Use the leased PhD runner');
+    const {op,value,hint,name}=req;
+    if(op==='search'||op==='detail'){
+      const detail=op==='detail';
+      if(typeof value!=='string'||!value.trim()||(detail&&!/^[0-9a-f]{24}$/.test(value)))
+        throw Error('Public term or note ID required');
+      return session({op:'research',tool:detail?'get_feed_detail':'search_feeds',
+        args:detail?{feed_id:value,load_all_comments:!!req.level}:{keyword:value,filters:req.filters||{}},
+        hint,name,options:{level:req.level,cacheProfile:req.cacheProfile,wait:req.wait}});
+    }
+    if(['find','open','tavily','extract'].includes(op)){
+      return subprocess({op,value,hint,name},'& $psmSearchPython -B -I -X utf8 personal-signal-monitor/tools/research.py',connectorPython);
+    }
+    if(!['brief','page','read','excerpt','verify'].includes(op))throw Error('Unknown research operation');
+    const {id,ids,key,ref,page,quote}=req;
+    return subprocess({op,id,ids,key,ref,hint,name,page,quote},'python -B -X utf8 personal-signal-monitor/tools/research.py');
+  }
+  async function subprocess(input,program,setup=''){
+    const json=JSON.stringify({...input,task,announcement_gap:announcementGap});
     const bytes=utf8(json);
     if(bytes.length>12000||/xsec[_-]?token|cookie|authorization|api[_-]?key|password|bearer /i.test(json))
       throw Error('Only public search data is accepted');
-    const cmd="$OutputEncoding=[Text.UTF8Encoding]::new($false);[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('"+b64(bytes)+"')) | node personal-signal-monitor/tools/xhs_session.cjs";
+    const cmd=setup+"$OutputEncoding=[Text.UTF8Encoding]::new($false);[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('"+b64(bytes)+"')) | "+program;
     let r=await io.exec_command({cmd,max_output_tokens:120000,yield_time_ms:30000});
     let output=r.output||'';
     while(Number.isInteger(r.session_id)){
       r=await io.write_stdin({session_id:r.session_id,chars:'',yield_time_ms:20000,max_output_tokens:120000});
       output+=r.output||'';
     }
-    if(r.exit_code!==0)throw Error('PSM XHS session unavailable');
+    if(r.exit_code!==0)throw Error('PSM local operation failed. Reconcile before retrying.');
     return JSON.parse(output);
+  }
+  async function tokenStats(){
+    if(!localReads)throw Error('Use the local stats CLI');
+    return session({op:'token_stats'});
   }
   const plan=(candidates=[])=>rpc({op:'watch_plan',task,candidates:[...new Set(candidates)]});
   const watch=(note,priority,reason,depth)=>rpc({op:'watch_set',task,note,priority,reason,depth});
   const gaps=()=>rpc({op:'xhs_pending',task,announcement_gap:announcementGap});
+  async function revisit(feedId,keyword,deep='focused',options={}){
+    const first=await detail(feedId,deep,options);
+    if(options.cacheOnly||first.paused||first.reason!=='needs_live_search'||!keyword)return first;
+    const list=await search(keyword,{},'',options);
+    if(!['success','partial'].includes(list.status)||!list.payload?.items?.some(i=>i.id===feedId))
+      return {...first,relocation:{id:list.id,status:list.status}};
+    return {...await detail(feedId,deep,options),relocated_by:list.id}
+  }
   async function profile(feedId){
     const user=handles.get(feedId)?.userId;
     if(!authors.has(user))return {status:'blocked',reason:'needs_live_search'};
@@ -460,6 +609,6 @@
     try{return await rpc({op:'contact_end',task,approval,state})}
     catch{return {status:'unknown',reason:'receipt_unconfirmed'}}
   }
-  return {call,search,detail,profile,policy,prepareContact,sendApproved,xhsBatch,plan,watch,gaps,
+  return {call,research,search,detail,revisit,tokenStats,profile,policy,prepareContact,sendApproved,xhsBatch,plan,watch,gaps,
     credit:(id,event)=>rpc({op:'credit',task,id,event}),status:()=>rpc({op:'status'})};
 })

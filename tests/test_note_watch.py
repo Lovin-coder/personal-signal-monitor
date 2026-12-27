@@ -276,6 +276,6 @@ class WatchTests(unittest.TestCase):
             event=self.read(note=f"{i:024x}")
             self.resolve(event["post"]["ticket"])
         self.assertEqual(self.plan()["suggested_max"],0)
-        self.assertEqual(self.plan(WINTER)["xhs_remaining"],r.XHS_SHARED_LIMIT-r.XHS_TASK_LIMIT)
+        self.assertEqual(self.plan(WINTER)["xhs_remaining"],r.policy.XHS_INSTANCE_LIMIT-r.XHS_TASK_LIMIT)
         self.assertEqual(self.plan(WINTER)["pending"],[])
         self.assertEqual(self.get()["reason"],"local_budget")

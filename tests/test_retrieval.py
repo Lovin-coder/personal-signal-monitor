@@ -122,7 +122,7 @@ class RetrievalTests(unittest.TestCase):
         self.assertEqual(old_variant["delta"]["edited"], [])
         self.assertEqual(self.detail(WINTER)["delta"]["edited"], ["c2"])
         self.assertEqual(self.detail()["delta"]["unchanged"], 2)
-        self.move(1300)
+        self.move(gate.TOOLS["xhs"]["get_feed_detail"]+1)
         returned = self.complete(self.detail(deep=True), PARENT, edited)
         self.assertEqual(returned["delta"], {"new": [], "edited": [], "unchanged": 2})
 
@@ -262,9 +262,11 @@ class RetrievalTests(unittest.TestCase):
             self.complete(self.begin(params={"keyword":str(i)}))
         self.assertEqual(self.begin(params={"keyword":"0"})["status"], "cache")
         self.assertEqual(self.begin()["reason"], "local_budget")
-        for i in range(gate.XHS_SHARED_LIMIT - gate.XHS_TASK_LIMIT):
+        for i in range(gate.policy.XHS_INSTANCE_LIMIT - gate.XHS_TASK_LIMIT):
             self.complete(self.begin(WINTER, {"keyword":"alt-"+str(i)}))
-        self.assertEqual(self.begin(WINTER)["reason"], "local_budget")
+        denied = self.begin(WINTER)
+        self.assertEqual(denied["reason"], "local_budget")
+        self.assertEqual(denied["limited_by"], ["instance"])
         self.move(1801)
         self.assertEqual(self.begin()["status"], "running")
 

@@ -1,12 +1,15 @@
 """Trusted local bindings. A request selects a task, never its grants or account."""
 from dataclasses import dataclass
 
-from . import search_budget
+from . import search_budget, xhs_config
+
+XHS = xhs_config.CONFIG
+CACHE = XHS['cache_seconds']
 
 
 # TTL in seconds. Only public reads and diagnostics belong in this registry.
 READ_TOOLS = {
-    "xhs": {"search_feeds": 1800, "get_feed_detail": 1200, "check_login_status": 180, "user_profile": 3600},
+    "xhs": {"search_feeds": CACHE["search"], "get_feed_detail": CACHE["detail"], "check_login_status": 180, "user_profile": CACHE["profile"]},
     "zhihu": {"zhihu_search": 3600, "global_search": 3600, "zhihu_connection_status": 900},
     "bailian": {"bailian_web_search": 3600, "bailian_websearch_connection_status": 900},
     "firecrawl": {"firecrawl_search": 3600, "firecrawl_scrape": 3600, "firecrawl_credit_usage": 300},
@@ -47,18 +50,19 @@ class Task:
 PUBLIC = Access(frozenset(READ_TOOLS))
 OFFICIAL = Access(PUBLIC.providers - COMMUNITY)
 FLIGHT = Access(PUBLIC.providers, AIR_GAPS)
-SHARED = Budget(12)
-XHS_WINDOW = 1800
-XHS_SHARED_LIMIT = 18
+SHARED = Budget(0)
+XHS_WINDOW = XHS["window_seconds"]
+XHS_SHARED_LIMIT = XHS["global_limit"]
+XHS_INSTANCE_LIMIT = XHS["instance_limit"]
 
 # Keep the existing identifiers for cache consumers, audits, and subscriptions.
 TASKS = {
-    MANUAL_SEARCH_TASK: Task("public", "manual", PUBLIC, SHARED, "B", True),
-    "phd_admissions": Task("admissions", "manual", PUBLIC, SHARED, "B", True),
-    "winter_internship": Task("internship", "scheduled", PUBLIC, SHARED, "A"),
-    "bank_and_cmb_internship": Task("bank_progress", "scheduled", PUBLIC, SHARED, "A"),
-    "interview_inbox": Task("interview_research", "scheduled", PUBLIC, SHARED, "A"),
-    "hainan666": Task("flight", "scheduled", FLIGHT, SHARED, "A"),
+    MANUAL_SEARCH_TASK: Task("public", "manual", PUBLIC, Budget(XHS["task_limits"]["public_search_manual"]), "B", True),
+    "phd_admissions": Task("admissions", "manual", PUBLIC, Budget(XHS["task_limits"]["phd_admissions"]), "B", True),
+    "winter_internship": Task("internship", "scheduled", PUBLIC, Budget(XHS["task_limits"]["winter_internship"]), "A"),
+    "bank_and_cmb_internship": Task("bank_progress", "scheduled", PUBLIC, Budget(XHS["task_limits"]["bank_and_cmb_internship"]), "A"),
+    "interview_inbox": Task("interview_research", "scheduled", PUBLIC, Budget(XHS["task_limits"]["interview_inbox"]), "A"),
+    "hainan666": Task("flight", "scheduled", FLIGHT, Budget(XHS["task_limits"]["hainan666"]), "A"),
     "sichuan_talent_introduction": Task("talent", "scheduled", OFFICIAL, SHARED, "A"),
     "state_owned_recruitment": Task("recruitment", "scheduled", OFFICIAL, SHARED, "A"),
     "high_match_job_scan": Task("matching", "scheduled", OFFICIAL, SHARED, "A"),
@@ -98,5 +102,8 @@ def describe(task):
                 tools={k: list(v) for k, v in READ_TOOLS.items() if k in p.access.providers},
                 xhs_gaps=sorted(p.access.xhs_gaps), review_actions=p.review_actions,
                 budget=dict(xhs_task_limit=p.budget.xhs_limit, xhs_shared_limit=XHS_SHARED_LIMIT,
-                            xhs_window=XHS_WINDOW, daily=search_budget.DAILY, monthly=search_budget.MONTHLY,
+                            xhs_window=XHS_WINDOW, xhs_instance_limit=XHS_INSTANCE_LIMIT,
+                            xhs_config_error=xhs_config.ERROR, xhs_comments=XHS["comments"],
+                            xhs_queue=XHS["queue"], xhs_concurrency=XHS["global_concurrency"],
+                            daily=search_budget.DAILY, monthly=search_budget.MONTHLY,
                             firecrawl_searches=p.budget.firecrawl_searches, firecrawl_pages=p.budget.firecrawl_pages))
