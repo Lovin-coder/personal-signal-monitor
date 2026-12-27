@@ -7,8 +7,17 @@ LOCAL_HOLDS = {"verification", "login"}
 SHARED_HOLDS = xhs_routes.SHARED
 
 
-def eligibility(status):
-    return xhs_routes.eligibility(status, "phd_admissions")
+def limits(status, mode="primary"):
+    budget=status["xhs_budget"]
+    normal=budget["task_by_instance"]["phd_admissions"]
+    return budget.get("phd_alternate",normal) if mode=="alternate" else normal
+
+
+def eligibility(status, mode="alternate"):
+    """The dedicated alternate relay calls this directly. State-based callers pass their mode."""
+    budget=status["xhs_budget"]
+    caps={**budget["task_by_instance"],"phd_admissions":limits(status,mode)}
+    return xhs_routes.eligibility(dict(status,xhs_budget=dict(budget,task_by_instance=caps)), "phd_admissions")
 
 
 def owners(state):
@@ -29,7 +38,7 @@ def owners(state):
 
 def partition(state, people, status):
     """Do not transfer assigned cases. Unstarted cases bind on their first attempt."""
-    holds, bound = eligibility(status), owners(state)
+    holds, bound = eligibility(status,state.get("account_mode","primary")), owners(state)
     first = state.get("next_account", "A")
     routes, deferred = {}, {}
     for person in people:

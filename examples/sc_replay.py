@@ -45,7 +45,7 @@ class Bridge:
             if data["op"] in ("context", "page", "read", "verify", "excerpt"):
                 self.counts["reads"] += 1
                 self.counts[data["op"]] += 1
-            return research.handle(data, self.db, self.fetch)
+            return research.handle(data, self.db, self.fetch, trial_store=self.db.with_name("evidence.sqlite3"))
         check(not self.scoped, "unexpected dispatch")
         if kind == "gateway":
             check(data["op"] in ("begin", "end"), "unexpected legacy RPC")

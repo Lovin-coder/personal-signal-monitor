@@ -18,7 +18,7 @@ def archive(db, task, req):
                      partial=req.get("partial",False),tool_bytes=req.get("tool_bytes"),ticket=True)
 
 
-def public(db, task, op, value, fetch, *, scope=None, gap=None):
+def public(db, task, op, value, fetch, *, scope=None, gap=None, trial=None):
     provider,tool=WEB[op]
     params={"query":value} if op in ("find","tavily") else (
         {"urls":[value]} if op=="extract" else {"url":value})
@@ -29,6 +29,8 @@ def public(db, task, op, value, fetch, *, scope=None, gap=None):
     ticket=retrieval.dispatch(dict(op="begin",task=task,provider=provider,tool=tool,params=params,
                                    research_scope=scope,announcement_gap=gap),db)
     if ticket["status"]!="running":
+        if trial and ticket.get("id") and ticket["status"] in ("cache","stale","recorded"):
+            trial.sync(ticket["id"])
         return ticket
     cid=ticket["id"]
     end=dict(op="end",id=cid,status="unknown")
@@ -36,8 +38,10 @@ def public(db, task, op, value, fetch, *, scope=None, gap=None):
         claim=retrieval.dispatch(dict(op="search_claim",id=cid,provider=provider,tool=tool,params=params),db)
         if claim["task"]!=task:
             raise ValueError("invalid claim")
+        if trial:
+            trial.sync(cid,claimed=True)
         data=fetch(provider,tool,params)
-        archive(db,task,dict(id=cid,items=data["items"],kind="web" if op in ("open","extract") else "search",
+        archive(trial.path if trial else db,task,dict(id=cid,items=data["items"],kind="web" if op in ("open","extract") else "search",
                         partial=data.get("partial",False),tool_bytes=data.get("tool_bytes",len(encoded(data).encode()))))
         end.update(status="partial" if data.get("partial") else "success",payload=data)
         if type(data.get("creditsUsed")) is int:
@@ -47,8 +51,13 @@ def public(db, task, op, value, fetch, *, scope=None, gap=None):
             end.update(status=exc.kind,error_code=getattr(exc,"code",None))
         else:
             retrieval.dispatch(end,db)
+            if trial:
+                trial.sync(cid)
             raise RuntimeError("unconfirmed public read") from None
-    return retrieval.dispatch(end,db)
+    settled=retrieval.dispatch(end,db)
+    if trial:
+        trial.sync(cid)
+    return settled
 
 
 def receipt(result):

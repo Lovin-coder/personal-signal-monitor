@@ -1,7 +1,7 @@
 """PhD ownership and account bindings over the common evidence pipeline."""
 from contextlib import closing
 
-from . import retrieval, research_lane
+from . import retrieval, research_lane, xhs_routes
 from .evidence_store import EvidenceStore
 from .research_lane import WEB, receipt
 
@@ -45,6 +45,9 @@ def gateway(db, req, *, account_mode="primary", preferred=None):
                 return {"status":"blocked","reason":"unavailable","instance":selected}
             available=[selected]
         req=dict(req,xhs_instances=available,wait=False,xhs_account_isolation=bool(selected))
+        req.pop("_phd_route",None)
+        if account_mode=="alternate":
+            req["_phd_route"]=xhs_routes.PHD_ALTERNATE
     elif op in ("end","xhs_chunk"):
         with closing(EvidenceStore(db,TASK).connect()) as conn:
             row=conn.execute("SELECT task,provider FROM calls WHERE id=?",(req["id"],)).fetchone()

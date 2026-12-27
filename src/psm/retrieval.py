@@ -247,7 +247,9 @@ def acquire(db, req, clock, *, checked=False, waiter=None):
     elif route:
         slot = route["instance"]
         rows = xhs_routes.window(db,clock)
-        capacity = xhs_routes.allowance(rows,task,slot)
+        dual = (task=="phd_admissions" and req.get("xhs_account_isolation") is True
+                and req.get("_phd_route") is xhs_routes.PHD_ALTERNATE)
+        capacity = xhs_routes.allowance(rows,task,slot,alternate=dual)
         contention = xhs_scheduler.contention(db,slot,key,note,now,waiter)
         if policy.xhs_config.ERROR:
             state, reason = "blocked","invalid_config"

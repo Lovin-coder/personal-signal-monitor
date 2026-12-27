@@ -10,12 +10,17 @@ from psm import research_lane as lane, research_policy, research_scope, retrieva
 from psm.evidence_store import EvidenceStore, encoded
 
 
-def handle(req, db, fetch=None):
+def handle(req, db, fetch=None, *, trial_store=None):
     task, op = req["task"], req["op"]
+    trial=None
+    if trial_store is not None:
+        from psm.sc_capture import Trial
+        trial=Trial(db,trial_store,req)
+    local_db=trial.path if trial else db
     if task not in research_policy.TASKS or task == "phd_admissions":
         raise ValueError("use the registered task runner")
     if op in ("brief","page","excerpt","verify","read","context"):
-        return lane.local(db,task,req)
+        return lane.local(local_db,task,req)
     scope=research_scope.resolve(task,req.get("scope"),req.get("announcement_gap"))
     if op in ("_capture","_project"):
         reason=research_policy.skip_reason(task,"xhs","search_feeds",{},req.get("announcement_gap"))
@@ -40,8 +45,9 @@ def handle(req, db, fetch=None):
             return {"status":"tool_unavailable"}
         def fetch(provider,tool,params):
             return live(provider,tool,params,task,preserve=True)
-    result=lane.public(db,task,op,req["value"],fetch,scope=req.get("scope"),gap=req.get("announcement_gap"))
-    return lane.project(db,task,result,req)
+    result=lane.public(db,task,op,req["value"],fetch,scope=req.get("scope"),
+                       gap=req.get("announcement_gap"),trial=trial)
+    return lane.project(local_db,task,result,req)
 
 
 if __name__=="__main__":

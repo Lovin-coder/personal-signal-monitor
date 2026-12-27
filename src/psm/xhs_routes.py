@@ -39,6 +39,10 @@ def eligibility(status, task):
         if gate.get("active"):
             reason = gate["reason"]
             retry = gate.get("retry_at") if reason == "verification" and not gate.get("manual") else None
+            # A routed case needs both its account and all overlapping quotas to recover.
+            if retry and cap["remaining"] <= 0:
+                release = cap.get("retry_at")
+                retry = max((retry,release),key=lambda t: dt.datetime.fromisoformat(t).timestamp()) if release else None
             result[side] = (reason, retry)
         elif cap["remaining"] <= 0:
             result[side] = ("local_budget", cap.get("retry_at"))
@@ -176,13 +180,18 @@ def window(db, clock):
         ORDER BY 1""", (since,since)).fetchall()
 
 
-def allowance(rows, task, slot):
+# The per-side task ledger is requested only by the in-process PhD alternate runner.
+PHD_ALTERNATE = object()
+
+
+def allowance(rows, task, slot, *, alternate=False):
     cap = policy.TASKS[task].budget.xhs_limit
     if not cap:
         return {"remaining":0, "limited_by":["disabled"]}
     relevant = {"global": (rows, policy.XHS_SHARED_LIMIT),
                 "instance": ([r for r in rows if r[1] == slot], policy.XHS_INSTANCE_LIMIT),
-                "task": ([r for r in rows if r[2] == task], cap)}
+                "task": ([r for r in rows if r[2] == task and
+                         (not alternate or task != "phd_admissions" or r[1] == slot)], cap)}
     left = min(limit-len(events) for events,limit in relevant.values())
     info = {"remaining":max(0,left)}
     if left <= 0:
@@ -207,6 +216,7 @@ def budget(db, clock):
                 shared_limit=policy.XHS_SHARED_LIMIT, instance_limit=policy.XHS_INSTANCE_LIMIT,
                 global_concurrency=policy.XHS["global_concurrency"], instance_concurrency=1,
                 task_by_instance={k:{s:allowance(rows,k,s) for s in NAMES} for k in limits},
+                phd_alternate={s:allowance(rows,"phd_admissions",s,alternate=True) for s in NAMES},
                 task_limits=limits, used_by_instance=counts, used_by_task=tasks,
                 remaining_by_instance={k:max(0,policy.XHS_INSTANCE_LIMIT-n) for k,n in counts.items()},
                 task_availability=effective, config_error=policy.xhs_config.ERROR,

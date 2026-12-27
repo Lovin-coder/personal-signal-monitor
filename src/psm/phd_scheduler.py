@@ -77,18 +77,19 @@ def web_windows(status, now, end):
     return sources
 
 
-def schedule(lease, state, status, earliest, now):
+def schedule(lease, state, status, earliest, now, by_side=None):
     end=deadline(lease)
     sources=web_windows(status,now,end)
     live=[r for r in lease["requests"] if r.get("status") not in ("cache","needs_live_search")]
-    route_holds=phd_routing.eligibility(status)
     mode=state.get("account_mode","primary")
+    route_holds=phd_routing.eligibility(status,mode)
     owners={p:lease.get("routes",{}).get(p,"A" if mode=="a-only" else "B")
             for p in lease["community"]}
     for side in sorted(set(owners.values())):
         sources[side]={}
         for op in COMMUNITY:
-            periods=[("interval",earliest[op])]
+            clock=(by_side or {}).get(side,earliest) if mode=="alternate" else earliest
+            periods=[("interval",clock[op])]
             blocked=None
             hold=route_holds[side]
             if hold:
@@ -97,7 +98,7 @@ def schedule(lease, state, status, earliest, now):
                 else:
                     blocked=hold[0]
             # A challenge can hide a later independent budget reset in eligibility().
-            cap=status["xhs_budget"]["task_by_instance"]["phd_admissions"][side]
+            cap=phd_routing.limits(status,mode)[side]
             if cap["remaining"]<=0 and not blocked:
                 if cap.get("retry_at"):
                     periods.append(("local_budget",dt.datetime.fromisoformat(cap["retry_at"]).timestamp()))
@@ -108,6 +109,9 @@ def schedule(lease, state, status, earliest, now):
             elif (len(live)>=lease["limit"] or
                   sum(r["op"]==op for r in live)>=lease["caps"][op]):
                 blocked="batch_cap"
+            elif (op=="search" and lease.get("search_per_side") and
+                  sum(r["op"]==op and r.get("side") in (side,None) for r in live)>=lease["search_per_side"]):
+                blocked="account_batch_cap"
             sources[side][op]=window(now,end,periods,blocked)
     return dict(as_of=iso(now),expires_at=iso(end),sources=sources,owners=owners)
 
