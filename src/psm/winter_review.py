@@ -408,6 +408,9 @@ def sync(page, db_path, scan=None, check=False, *, profile=None):
     original = page.read_bytes()
     with closing(sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         db.row_factory = sqlite3.Row
+        if scan is not None and not check:
+            from .scan_guard import receipt_matches
+            require(receipt_matches(db,TASK,scan=scan), "实习页未改动。请先核对当轮回执及原扫描文件")
         new, result = render(original, db, scan, profile=profile, page=page)
     result["changed"] = original != new
     if result["changed"] and not check:

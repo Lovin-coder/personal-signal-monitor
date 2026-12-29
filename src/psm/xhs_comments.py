@@ -101,17 +101,23 @@ def complete(db, row, data, req):
         data["partial"] |= chunk["partial"]
         data["comments"].extend(chunk["comments"])
     db.execute("DELETE FROM xhs_comment_parts WHERE call_id=?", (row["id"],))
-    unique = {x["id"]:x for x in data["comments"]}
-    comments = list(unique.values())[:300]
+    unique={}
+    for x in data["comments"]:unique.setdefault(x["id"],x)
+    comments=list(unique.values())[:300]
+    roots={x["id"] for x in comments if not x["parent_id"]}
+    # A provider-reported parent ID is a locator, not proof its comment was visible.
+    # Preserve a visible reply for the existing review queue, never promote it to a root.
+    unverified=sum(bool(x["parent_id"]) and x["parent_id"] not in roots for x in comments)
     reported = data["items"][0].get("comment_count") if data["items"] else None
     if len(comments)!=len(data["comments"]) or (reported is not None and reported>len(comments)):
         data["partial"] = True
-    if any(x["parent_id"] and x["parent_id"] not in unique for x in comments):
+    if unverified:
         data["partial"] = True
     replies = sum(bool(x["parent_id"]) for x in comments)
     roots = len(comments)-replies
     data["comments"] = comments
     data["coverage"] = dict(top_level=roots, replies=replies, total=len(comments),
                             reported=reported, complete=not data["partial"])
+    if unverified:data["coverage"]["unverified_parents"]=unverified
     db.execute("UPDATE xhs_reads SET roots=?,replies=?,reported=? WHERE call_id=?",
                (roots,replies,reported,row["id"]))

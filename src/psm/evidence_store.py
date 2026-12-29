@@ -64,6 +64,9 @@ def normalize(row, comments, partial, kind):
     items, seen = [], set()
     partial = bool(partial or row.get("summary_truncated") or row.get("live_truncated"))
     for c in comments:
+        if not isinstance(c,dict):
+            partial=True
+            continue
         uid = safe._id(c.get("id"))
         parent = safe._id(c.get("parent_id"))
         text = clean(c.get("text"))
@@ -72,16 +75,20 @@ def normalize(row, comments, partial, kind):
             continue
         if uid in seen:
             partial = True
+            continue
         seen.add(uid)
         items.append(dict(id=uid,parent_id=parent,date=safe._date(c.get("date")),text=text))
     reported = row.get("comment_count")
     if type(reported) is not int or reported<0:
         reported=None
-    partial |= any(c["parent_id"] and c["parent_id"] not in seen for c in items)
+    roots={c["id"] for c in items if not c["parent_id"]}
+    unverified=sum(bool(c["parent_id"]) and c["parent_id"] not in roots for c in items)
+    partial |= bool(unverified)
     if kind=="detail":
         partial |= reported is not None and len(seen)<reported
     coverage = dict(kind=kind,partial=partial,body_available=bool(body),visible=len(items),
                     replies=sum(bool(c["parent_id"]) for c in items),reported=reported)
+    if unverified:coverage["unverified_parents"]=unverified
     return dict(url=url, id=safe._id(row.get("id")), title=clean(row.get("title")),
                 author=clean(row.get("author")),date=safe._date(row.get("date") or row.get("published_at")),
                 text=body, comments=items, coverage=coverage)
@@ -138,6 +145,9 @@ class EvidenceStore:
             raise ValueError("ambiguous parent")
         if search_origin and (not ticket or kind!="search" or comments):
             raise ValueError("invalid discovery ticket")
+        positions=[r.get("position",i) if ticket and kind=="search" else i for i,r in enumerate(rows)]
+        if (any(type(n)!=int or not 0<=n<1000000 for n in positions)
+                or positions!=sorted(set(positions))):raise ValueError("invalid candidate order")
         docs=[discovery(row,partial,search_origin) if search_origin else normalize(row,comments,partial,kind)
               for row in rows]
         with closing(self.connect(True)) as db, db:
@@ -203,7 +213,7 @@ class EvidenceStore:
                     db.execute("INSERT INTO ev_versions VALUES(?,?,?,?,?,?,?)",
                                (self.scope,eid,source,v,sha,data,time.time()))
                 db.execute("INSERT INTO ev_calls VALUES(?,?,?,?,?,?)",
-                           (self.scope,call_id,i,eid,f"items[{i}]",time.time()))
+                           (self.scope,call_id,i,eid,f"items[{positions[i]}]",time.time()))
                 if pixels:
                     if not ticket or live["tool"]!="screenshot" or hashlib.sha256(pixels).hexdigest()!=view["sha256"]:
                         raise ValueError("visual receipt mismatch")

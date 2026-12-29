@@ -143,6 +143,11 @@ def render_page(page, db_path, scan, check):
     prior = {r["fp"]: {"extra": r["extra"], "details": r.get("details", {})} for r in old}
     with closing(sqlite3.connect(db_path.resolve().as_uri()+"?mode=ro", uri=True)) as db:
         db.row_factory = sqlite3.Row
+        if (not check and isinstance(scan,dict) and
+                str(scan.get("task","")).strip() in TASKS):
+            from .scan_guard import receipt_matches
+            require(receipt_matches(db,field(scan,"task",True),scan=scan),
+                    "审核页未改动。请核对本轮入账回执并使用同一份扫描文件")
         jobs = collect(db, prior, scan)
     before = {r["idx"]: r for r in old}
     after = {r["idx"]: r for r in jobs}

@@ -142,6 +142,44 @@ class TrialTest(unittest.TestCase):
         t.reserve(a["run"],"web","search",{"search_query":[{"q":"demo"}]},None)
         self.assertEqual(self.start()["action"],"STOP_RECONCILE")
         self.assertEqual(self.attempts,0)
+    def test_known_store_failure_is_not_a_service_outage(self):
+        import io
+        from psm.evidence_store import EvidenceStore
+        run=self.start()["run"]
+        scope=dict(run=run,subject="example")
+        q=dict(op="begin",provider="web",tool="search",task=t.TASK,params={"query":"sample"},research_scope=scope)
+        cid=t.compat(run,q)["id"]
+        req=dict(op="_public_part",task=t.TASK,id=cid,scope=scope,part=0,total=1,units=1,unit="requests",
+                 chunk=json.dumps(dict(items=[dict(url="https://example.org/a",summary="public")])))
+        with patch.object(t,"host_slot",return_value=self.slot),patch.object(t.sys,"stdin",type("Fake",(),{"buffer":io.BytesIO(json.dumps(req).encode())})),patch.object(EvidenceStore,"put",side_effect=OSError("write")):
+            with self.assertRaises(OSError):t.main(["research",run])
+        self.assertEqual(t.compat(run,dict(op="end",id=cid,status="unknown",capture_failure="archive_error",
+                          capture_scope=scope))["reason"],"already_settled")
+        with closing(sqlite3.connect(t.GATE)) as c:
+            self.assertEqual(c.execute("SELECT status,units FROM calls WHERE id=?",(cid,)).fetchone(),("unknown",1))
+            self.assertFalse(c.execute("SELECT * FROM circuits").fetchall())
+        self.assertEqual(t.read(t.STATE)["mode"],"stopped")
+
+    def test_archive_failure_settles_only_exact_pending(self):
+        run=self.start()["run"]
+        scope=dict(run=run,subject="object")
+        q=dict(op="begin",provider="web",tool="search",task=t.TASK,params={"query":"synthetic"},research_scope=scope)
+        cid=t.compat(run,q)["id"]
+        req=dict(op="_public_part",task=t.TASK,id=cid,scope=scope,part=0,total=1,chunk="broken")
+        with self.assertRaises(ValueError):t.bound(run,dict(req,scope=dict(scope,subject="wrong")))
+        def status(path):
+            with closing(sqlite3.connect(path)) as db:
+                return db.execute("SELECT status FROM calls WHERE id=?",(cid,)).fetchone()[0]
+        self.assertEqual(status(t.GATE),"running")
+        import io
+        with patch.object(t,"host_slot",return_value=self.slot),patch.object(t.sys,"stdin",type("Fake",(),{"buffer":io.BytesIO(json.dumps(req).encode())})):
+            with self.assertRaises(ValueError):t.main(["research",run])
+        self.assertEqual(status(t.GATE),"unknown")
+        self.assertEqual(status(t.ARCHIVE),"unknown")
+        self.assertEqual(t.read(t.STATE)["mode"],"stopped")
+        self.assertEqual(t.retrieval.dispatch(q,t.GATE)["reason"],"unresolved_request")
+        with self.assertRaises(ValueError):t.compat(run,dict(op="end",id=cid,status="success"))
+
     def test_legacy_web_and_supplier_gates(self):
         run=self.start()["run"]
         usage=t.compat(run,dict(op="begin",task=t.TASK,provider="firecrawl",tool="firecrawl_credit_usage",params={}))
@@ -174,6 +212,12 @@ class TrialTest(unittest.TestCase):
         r=t.read(t.STATE)["rounds"][0]
         self.assertEqual((r["matched"],r["replays"],r["pending"]),(4,1,None))
         self.assertGreater(r["verified"],2)
+        for p in (t.GATE,t.ARCHIVE):
+            with closing(sqlite3.connect(p)) as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM calls WHERE status IN ('running','unknown')").fetchone()[0],0)
+                self.assertEqual(db.execute("SELECT count(*) FROM calls WHERE status='partial' AND tool IN ('search','firecrawl_search')").fetchone()[0],2)
+                field="SELECT data FROM cache" if p==t.GATE else "SELECT document FROM ev_versions"
+                self.assertNotIn("HIDDEN",str(db.execute(field).fetchall()))
 
     def test_new_sources_same_slot(self):
         run=self.start()["run"]
@@ -305,6 +349,32 @@ class TrialTest(unittest.TestCase):
         self.assertEqual(self.scan()["mode"],"accepted")
         self.advance()
         self.assertEqual(self.start()["action"],"LONG_TERM")
+    def test_actual_heartbeat_early_across_nominal_time(self):
+        for advance in (0,1,2):
+            self.advance(advance)
+            expected=self.slot
+            wake=expected-t.dt.timedelta(minutes=4,seconds=40)
+            with closing(sqlite3.connect(t.HOST)) as db,db:
+                db.execute("UPDATE automations SET last_run_at=?",(int(wake.timestamp()*1000),))
+            self.assertEqual(t.host_slot(wake+t.dt.timedelta(seconds=1)),expected)
+            self.assertEqual(t.host_slot(expected+t.dt.timedelta(minutes=2)),expected)
+            # A stale trigger cannot open the next window even when that window can fire early.
+            with self.assertRaises(ValueError):t.host_slot(t.following(expected)-t.dt.timedelta(minutes=10))
+            with self.assertRaises(ValueError):t.host_slot(wake-t.dt.timedelta(seconds=1))
+
+    def test_first_early_trigger_and_same_slot_resume(self):
+        wake=self.slot-t.dt.timedelta(minutes=4,seconds=40)
+        with closing(sqlite3.connect(t.HOST)) as db,db:
+            db.execute("UPDATE automations SET last_run_at=?",(int(wake.timestamp()*1000),))
+        with patch.object(t,'now',lambda:wake+t.dt.timedelta(seconds=1)):
+            claim=t.main(["begin"])
+            self.assertEqual((claim["action"],claim["run"]),("TRIAL",t.runkey(self.slot)))
+        self.assertEqual(t.main(["begin"])["action"],"RESUME")
+        self.assertEqual(len(t.read(t.STATE)["rounds"]),1)
+        with closing(sqlite3.connect(t.HOST)) as db,db:
+            db.execute("UPDATE automations SET prompt='changed outside rollout'")
+        with self.assertRaises(ValueError):t.main(["begin"])
+
     def test_manual_cannot_start(self):
         before=t.STATE.read_bytes()
         with self.assertRaises(ValueError):t.main(["begin"])

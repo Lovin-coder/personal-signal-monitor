@@ -152,6 +152,48 @@ def _search_date(value):
         return ""
 
 
+
+def candidate_url(url,task):
+    """A supplied unsafe locator is never equivalent to an absent locator."""
+    from . import search_budget
+    parsed=clean_url(url)
+    if not parsed or _CONTACT.search(_decode(url)) or _SECRET.search(_decode(url)):
+        return ""
+    for key,_ in parse_qsl(urlsplit(url).query,keep_blank_values=True):
+        name=re.sub("[^a-z0-9]","",_decode(key).lower())
+        if re.search(r"token|secret|credential|signature|accesskey|session|auth|cookie|password|apikey|"
+                     r"^(?:key|sig|sign|ticket|uid|userid|openid|xsec.*|xamz.*|xoss.*|xgoog.*)$",name):
+            return ""
+    if (task in ("sichuan_talent_introduction","state_owned_recruitment","high_match_job_scan")
+            and search_budget.community_url(parsed)):
+        return ""
+    return parsed
+
+
+def filter_candidates(task,provider,tool,data):
+    from . import research_policy as policy
+    from .receipt_counts import TOOLS
+    if task not in policy.SEARCH_TASKS or tool not in TOOLS or provider=="xhs":
+        return data,False
+    loose=(provider,tool) in policy.SEARCH_PAIRS
+    rows=[]
+    rejected=False
+    gap=False
+    for x in data.get("items",[]):
+        if not isinstance(x,dict):
+            rejected=True
+            continue
+        raw=x.get("url")
+        url=candidate_url(raw,task)
+        if (not url and (not loose or raw not in (None,"") or not any(
+                isinstance(x.get(k),str) and x[k].strip() for k in ("summary","body","abstract")))) or (
+                loose and re.search(r"/(?:people|profile|users?)/",url,re.I)):
+            rejected=True
+            continue
+        gap |= not url or bool(x.get("summary_truncated"))
+        rows.append(dict(x,url=url))
+    return dict(data,items=rows,partial=bool(data.get("partial") or rejected or gap)),rejected
+
 def safe_payload(obj):
     """Keep only public discovery fields, dropping unusable comment IDs."""
     if not isinstance(obj, dict):
@@ -176,8 +218,10 @@ def safe_payload(obj):
                     out["partial"] = True
                     continue
                 parent = _id(src.get("parent_id"))
-                if len(text) > 480 or (src.get("parent_id") and not parent):
+                if src.get("parent_id") and not parent:
                     out["partial"] = True
+                    continue
+                if len(text)>480:out["partial"]=True
                 row.update(parent_id=parent, text=text[:480].rstrip())
             else:
                 row.update(title=clean_text(src.get("title"), 180), url=clean_url(src.get("url")),

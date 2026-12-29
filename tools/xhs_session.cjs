@@ -98,14 +98,15 @@ async function run(input,urls,invoke=connector,gate=rpc,store=null,sink=evidence
     if(input.task==='phd_admissions')throw Error('use the PhD runner');
     const {task,announcement_gap,tool,scope}=input;
     if(!['search_feeds','get_feed_detail'].includes(tool))throw Error('public read required');
-    let sourceNote;
+    let sourceNote,selectedNote;
     const rpcWithCapture=req=>gate(req.op==='begin'&&scope?{...req,research_scope:scope}:req);
     rpcWithCapture.capture=(ticket,info,detail,tool_bytes)=>{
+      if(input.profileIndex!==undefined&&!sourceNote)selectedNote=info.items?.find(x=>x.position===input.profileIndex)?.id;
       try{
         sink({op:'_capture',task,announcement_gap,scope,id:ticket.id,kind:detail?'detail':'search',source_note:sourceNote,
           items:info.items,comments:info.comments||[],partial:!!info.partial||info.status==='partial',tool_bytes});
       }catch{
-        gate({op:'end',id:ticket.id,status:'unknown'});
+        gate({op:'end',id:ticket.id,status:'unknown',capture_failure:'archive_error',capture_scope:scope});
         throw Error('evidence_write_failed');
       }
     };
@@ -117,7 +118,7 @@ async function run(input,urls,invoke=connector,gate=rpc,store=null,sink=evidence
       if(!Object.keys(urls).length)return {status:'tool_unavailable'};
       const live=bridge(task,io,announcement_gap,rpcWithCapture,null,store);
       const first=await live.call('xhs',tool,input.args,{...input.options,noRetry:true});
-      const note=first.payload?.items?.[i]?.id;
+      const note=selectedNote;
       const search={id:first.id,status:first.status};
       if(!['success','partial'].includes(first.status)||!note)
         return {status:'blocked',reason:first.reason||'needs_live_search',search};

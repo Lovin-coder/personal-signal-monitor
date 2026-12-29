@@ -8,7 +8,8 @@ import unicodedata
 
 from . import research_policy, research_scope, search_budget
 from .evidence_store import EvidenceStore, encoded, clean
-from .retrieval_safe import clean_url
+from .retrieval_safe import clean_url, candidate_url
+from .receipt_counts import put_observed
 
 
 def search_scope(run,req):
@@ -58,17 +59,17 @@ def public_fragment(chunk,task,index):
     for pos,x in enumerate(data["items"]):
         if not isinstance(x,dict):
             raise ValueError("bad search row")
-        url=clean_url(x.get("url"))
-        if re.search(r"/(?:people|profile|users?)/",url,re.I):
-            url=""  # individual profiles are not public source locators for this lane
-        if task in ("state_owned_recruitment","high_match_job_scan","sichuan_talent_introduction") and search_budget.community_url(url):
-            raise ValueError("community result disabled")
+        url=candidate_url(x.get("url"),task)
+        rejected=bool((x.get("url") not in (None,"") and not url) or
+                      re.search(r"/(?:people|profile|users?)/",url,re.I))
         ordinal=x.get("ordinal",pos if index==0 else None)
         if type(ordinal)!=int or not 0<=ordinal<10000:
             raise ValueError("bad result position")
-        row=dict(ordinal=ordinal,url=url,summary_truncated=bool(x.get("summary_truncated")))
+        row=dict(ordinal=ordinal,url=url if not rejected else "",summary_truncated=bool(x.get("summary_truncated")),
+                 rejected=rejected,position=x.get("position",ordinal))
+        if type(row["position"])!=int or not 0<=row["position"]<1000000:raise ValueError("bad source position")
         for k in ("title","summary","body"):
-            text=x.get(k,"")
+            text="" if rejected else x.get(k,"")
             if not isinstance(text,str):
                 raise ValueError("bad field")
             # Preserve spacing at a transport boundary. Re-normalize the joined version once.
@@ -94,7 +95,8 @@ def join_search(pieces):
             n=row.pop("ordinal")
             if n==len(rows):
                 rows.append(row)
-            elif n==len(rows)-1:
+            elif n==len(rows)-1 and n>=0:
+                rows[n]["rejected"] |= row["rejected"]
                 for field in ("title","summary","body"):
                     rows[n][field]+=row[field]
             else:
@@ -140,17 +142,38 @@ def stage(path,task,scope,req,*,observe=None):
     payload=join_search(pieces) if search else json.loads("".join(pieces))
     rows=payload["items"]
     if search:
-        stored=store.put(cid,rows,kind="search",partial=payload["partial"],ticket=True,
+        excluded=[n for n,r in enumerate(rows) if r["rejected"] or not (r["url"] or r["summary"] or r["body"])]
+        kept=[r for i,r in enumerate(rows) if i not in excluded]
+        partial=bool(payload["partial"] or excluded or any(not r["url"] for r in kept))
+        stored=put_observed(store,scope,cid,kept,kind="search",partial=partial,ticket=True,
                          tool_bytes=payload["tool_bytes"],search_origin=tuple(row))
-        return {"stored":len(stored)}
-    if not isinstance(rows,list) or len(rows)>80 or any(
-            not clean_url(r.get("url")) or (task in ("sichuan_talent_introduction","state_owned_recruitment","high_match_job_scan")
-                and search_budget.community_url(r["url"])) for r in rows):
+        result={"stored":len(stored)}
+        if excluded:result["excluded_indices"]=excluded
+        return result
+    if (not isinstance(rows,list) or len(rows)>80 or
+            any(not isinstance(r,dict) or not isinstance(r.get("url"),str) for r in rows)):
+        raise ValueError("invalid public result")
+    discovery=kind=="search" and task in research_policy.SEARCH_TASKS and tuple(row) in (
+        ("web","search"),("firecrawl","firecrawl_search"))
+    if discovery:
+        for n,item in enumerate(rows):
+            item.setdefault("position",n)
+            item["url"]=candidate_url(item["url"],task)
+    excluded=[i for i,item in enumerate(rows) if not clean_url(item["url"])]
+    if excluded:
+        if not discovery:
+            raise ValueError("invalid public result")
+        payload["items"]=rows=[item for i,item in enumerate(rows) if i not in excluded]
+        payload["partial"]=True
+    if task in ("sichuan_talent_introduction","state_owned_recruitment","high_match_job_scan") and any(
+            search_budget.community_url(r["url"]) for r in rows):
         raise ValueError("invalid public result")
     from .bound_actions import prepare
     pixels=prepare(task,row[1],key,payload)
-    ids=store.put(cid,rows,kind=kind,partial=bool(payload.get("partial")),ticket=True,pixels=pixels,parent=(payload.get("action") or {}).get("parent"),
+    ids=put_observed(store,scope,cid,rows,kind=kind,partial=bool(payload.get("partial")),ticket=True,pixels=pixels,parent=(payload.get("action") or {}).get("parent"),
                   tool_bytes=payload.get("tool_bytes"))
     if observe and not pixels and kind=="web" and len(rows)==1 and not payload.get("partial"):
         observe(rows[0])
+    if excluded:
+        return {"stored":len(ids),"excluded_indices":excluded}
     return {"stored":len(ids)}

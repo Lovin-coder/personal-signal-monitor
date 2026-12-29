@@ -9,6 +9,7 @@ ROOT=HERE.parents[1]
 sys.path[:0]=[str(ROOT/"src"),str(ROOT/"tools")]
 import research
 from psm import retrieval, signals, sc_jobs, research_policy
+from psm.periodic_run import heartbeat_slot
 from psm.evidence_store import clean
 from psm.retrieval_safe import clean_url
 TASK=sc_jobs.TASK
@@ -66,8 +67,8 @@ def host_slot(moment):
     need(actual and all(actual[k]==data[k] for k in ("name","kind","status","target_thread_id","rrule","model","reasoning_effort","notification_policy")),"host_changed")
     need(sha(actual["prompt"].encode())==read(HERE/"baseline.json")["prompt_hash"],"prompt_changed")
     last=D.fromtimestamp(actual["last_run_at"]/1000,TZ)
-    slot=scheduled(last)
-    need(last>=slot and slot==scheduled(moment) and moment>=last and moment<following(slot),"no_current_scheduled_run")
+    # Use the same nominal slot before and after the scheduled minute, even on early wakeups.
+    slot=heartbeat_slot(last,moment,(9,16),15)
     need(slot>=D.fromtimestamp(data["next_run_nominal_at"]/1000,TZ),"before_first_trigger")
     return slot
 
@@ -276,12 +277,18 @@ def prewrite(s,run,report):
     if obs["fields"] and obs["cited"]!=obs["fields"]:crit.append("unverified_claim")
     if crit:return stop(s,r,crit)
     r["state"]="cleared"
-    return dict(action="ONE_SCAN",run=run)
+    return dict(action="ONE_SCAN",run=run,
+                next_command=f"python -B -X utf8 personal-signal-monitor/run_psm.py signals ingest runtime/<scan>.json --run {run}")
 def postwrite(s,run):
     r=current(s,run)
     if r["state"]!="cleared":return dict(action="RECONCILE",phase=r["state"])
     crit=measure(r)
     if len(r["metrics"]["runs"])!=1:crit.append("write_uncertain")
+    elif not crit:
+        from psm.scan_guard import receipt_matches
+        with ro(LEDGER) as db:
+            if not receipt_matches(db,TASK,run=run,run_id=r["metrics"]["runs"][0]["id"]):
+                crit.append("write_uncertain")
     if crit:return stop(s,r,crit)
     r["state"]="recorded"
     return dict(action="CHECK_DELIVERY_ONCE",runs=r["metrics"]["runs"])
@@ -380,6 +387,44 @@ def local_reader(scope,extra):
         return research.handle(dict(task=TASK,scope=scope,**req),GATE,trial_store=ARCHIVE)
     return local
 
+def archive_failed(run,q):
+    # Close only the exact admission. A failed mirror must not hold the shared
+    # gateway open. Preserve the stop and the original request key for reconciliation.
+    from psm.research_scope import resolve,owns
+    with edit() as s:
+        r=current(s,run)
+        pending=r.get("pending") or {}
+        cid=pending.get("id")
+        scope=pending.get("capture_scope")
+        if not (cid and scope and q.get("task")==TASK and q.get("id")==cid
+                and q.get("scope")==scope and scope.get("run")==run):
+            stop(s,r,["archive"])
+            return
+        with ro(GATE) as db:
+            ticket=db.execute("SELECT id,task,provider,tool,status,cache_key FROM calls WHERE id=?",(cid,)).fetchone()
+            bound=(ticket and ticket["task"]==TASK and ticket["cache_key"]==pending["keys"][0]
+                   and ticket["status"]=="running" and owns(db,resolve(TASK,scope),cid))
+        if not bound:
+            stop(s,r,["archive","receipt"])
+            return
+        end=dict(op="end",id=cid,status="unknown",capture_failure="archive_error")
+        from psm.receipt_counts import witnessed,LOCAL_WRITE
+        try:
+            with ro(ARCHIVE) as mirror:
+                if witnessed(mirror,ticket):end["_write_witness"]=LOCAL_WRITE
+        except (OSError,sqlite3.Error,ValueError):
+            pass  # Still settle unknown. No local exemption without exact evidence.
+        if q.get("unit") in ("credits","requests","tokens","points") and type(q.get("units")) in (int,float) and 0<=q["units"]<1e15:
+            end.update(unit=q["unit"],units=q["units"])
+        retrieval.dispatch(end,GATE)
+        r["failed_capture"]=dict(id=cid,scope=scope)
+        for k in pending["keys"]:
+            r["requests"][k]=dict(id=cid,subject=pending["subject"],key=pending["keys"][0],status="unknown")
+        r["pending"]=None
+        try:source_mirror(scope,pending.get("source_pair")).sync(cid)
+        except Exception:stop(s,r,["archive","receipt"])
+        else:stop(s,r,["archive"])
+
 def compat(run,q):
     if q["op"]=="begin":
         from psm.periodic_capture import search_scope
@@ -403,7 +448,11 @@ def compat(run,q):
         mirror=source_mirror(scope,pair) if scope else None
         ticket=retrieval.dispatch(q,GATE)
         if mirror and ticket.get("id"):
-            mirror.sync(ticket["id"])
+            try:mirror.sync(ticket["id"])
+            except Exception:
+                if ticket["status"]=="running":
+                    retrieval.dispatch(dict(op="end",id=ticket["id"],status="unknown",capture_failure="archive_error"),GATE)
+                raise
             if q.get("capture_periodic"):ticket["capture_scope"]=scope
         if ticket["status"]!="running":return settle(run,ticket)
         with edit() as s:
@@ -413,9 +462,16 @@ def compat(run,q):
                 pending.update(capture_scope=scope,source_pair=pair)
         return ticket
     if q["op"]=="end":
+        if q.get("capture_failure") and q.get("status")=="unknown":
+            s=read(STATE)
+            r=last(s)
+            if (s.get("mode")=="stopped" and r and r.get("run")==run
+                    and r.get("failed_capture")==dict(id=q["id"],scope=q.get("capture_scope"))):
+                return dict(id=q["id"],status="unknown",reason="already_settled")
         with edit() as s:
             pending=current(s,run)["pending"]
-            need(pending and pending.get("id")==q["id"],"foreign_ticket")
+            need(pending and pending.get("id")==q["id"] and (not q.get("capture_failure") or
+                 pending.get("capture_scope")==q.get("capture_scope")),"foreign_ticket")
         result=retrieval.dispatch(q,GATE)
         scope=pending.get("capture_scope")
         pair=pending.get("source_pair")
@@ -449,7 +505,8 @@ def bound(run,q,connector=None):
             # Compare only a complete live body. Do not put its contents in the slot state.
             with edit() as s:
                 pending=current(s,run)["pending"]
-                need(pending and pending.get("id")==q["id"],"foreign_ticket")
+                need(pending and pending.get("id")==q["id"] and (not q.get("capture_failure") or
+                 pending.get("capture_scope")==q.get("capture_scope")),"foreign_ticket")
                 if s["mode"]!="accepted" and not row.get("summary_truncated") and row.get("summary"):
                     pending["original_hash"]=digest([clean_url(row["url"]),clean(row.get("title")),clean(row["summary"])])
         return stage(ARCHIVE,TASK,resolve(TASK,scope),q,observe=observe)
@@ -511,7 +568,13 @@ def main(args):
         q=json.loads(sys.stdin.buffer.read().decode("utf-8-sig"))
         try:return (bound if op=="research" else compat)(run,q)
         except Exception:
-            with edit() as s:stop(s,current(s,run),["archive" if op=="research" else "receipt"])
+            if op=="research" and q.get("op")=="_public_part":
+                try:archive_failed(run,q)
+                except Exception:
+                    with edit() as s:stop(s,current(s,run),["archive","receipt"])
+            else:
+                with edit() as s:
+                    if s["mode"]!="stopped":stop(s,current(s,run),["archive" if op=="research" else "receipt"])
             raise
     with edit() as s:
         if op=="prewrite":return prewrite(s,run,json.loads(sys.stdin.buffer.read().decode("utf-8-sig")))

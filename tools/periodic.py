@@ -12,7 +12,7 @@ import tempfile
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"src"))
-from psm import periodic_run as run
+from psm import periodic_run as run, scan_guard
 from psm.signals import require,CST
 
 def read(path):
@@ -28,15 +28,8 @@ def ro(path):
     return c
 
 def binding(folder,task,home,now):
-    b=read(folder/"binding.json")
-    require(b["task"]==task,"wrong binding")
-    with closing(ro(home/"sqlite"/"codex.db")) as c:
-        r=c.execute("SELECT * FROM automations WHERE id=?",(b["id"],)).fetchone()
-        require(r and r["kind"]=="heartbeat" and r["status"]=="ACTIVE" and
-                r["target_thread_id"]==b["target"] and r["rrule"]==b["rrule"] and
-                sha256(r["prompt"].encode()).hexdigest()==b["digest"],"check current configuration")
-        require(r["last_run_at"] and r["last_run_at"]>b["previous"],"no new trigger")
-        return run.planned(datetime.fromtimestamp(r["last_run_at"]/1000,CST),now,b["hours"],b["minute"])
+    return scan_guard.periodic_slot(folder,task,home,now)
+
 
 def snapshot(rt,task):
     with closing(ro(rt/"retrieval.sqlite3")) as c:
@@ -66,16 +59,17 @@ def metrics(rt,task,before):
                  JOIN calls c ON e.call_id=c.id JOIN research_receipts r ON c.id=r.call_id
                  WHERE v.scope=? AND c.task=? AND c.rowid>? AND c.status='success'""",(task,task,before["seq"])).fetchall()
     live=[r for r in rows if r["status"] not in ("blocked","busy","cache","stale")]
-    scans,added=0,0
+    scans,added,scan_status=0,0,None
     if task!=run.PREP:
         with closing(ro(rt/"signals.sqlite3")) as c:
-            scans,added=c.execute("SELECT count(*),coalesce(sum(new_items),0) FROM runs WHERE task=? AND id>?",
+            scans,added,scan_status=c.execute("SELECT count(*),coalesce(sum(new_items),0),"
+                                 "CASE WHEN count(*)=1 THEN min(status) END FROM runs WHERE task=? AND id>?",
                                  (task,before["last"])).fetchone()
     return dict(calls=len(rows),attempts=len(live),bound=sum(bool(r["run_key"]) for r in rows),
         cached=sum(r["status"]=="cache" for r in rows),captured=len(docs),
         details=sum(r["kind"]=="detail" and not r["partial"] for r in docs),
         web_bodies=sum(r["kind"]=="web" and not r["partial"] and r["body"]==1 for r in docs),
-        usable=sum(r["status"] in ("success","cache") for r in rows),scans=scans,new_items=added,
+        usable=sum(r["status"] in ("success","cache") for r in rows),scans=scans,new_items=added,scan_status=scan_status,
         unresolved=sum(r["status"] in ("unknown","running") for r in rows),
         duplicates=len(live)-len({r["cache_key"] for r in live}),
         violations=sum(r["provider"] in ("xhs","zhihu") and task in (run.SOE,run.FIT) for r in rows))
@@ -98,9 +92,20 @@ def command(rt,home,task,op,key=None,report=None,now=None):
         base=snapshot(rt,task)
         legacy=read(folder/"binding.json")["prior_unknown"]
         unresolved=set(base["pending"])-set(legacy)
+        committed = None
         if op=="begin":
             if unresolved or base["uncertain"]:return dict(action="RECONCILE",reason="unsettled")
             action=run.start(s,slot,base)
+            if action=="RESUME" and task in scan_guard.PERIODIC_WRITERS:
+                prior=s["current"]["before"]["last"]
+                if prior != base["last"]:
+                    with closing(ro(rt/"signals.sqlite3")) as ledger:
+                        if (s["current"]["phase"]=="cleared" and
+                                ledger.execute("SELECT count(*) FROM runs WHERE task=? AND id>?",
+                                               (task,prior)).fetchone()[0]==1 and
+                                scan_guard.receipt_matches(ledger,task,run=slot,run_id=base["last"])):
+                            committed=base["last"]
+                        else:action=run.stop(s,"write_uncertain")
         else:
             require(s["current"]["run"]==slot and s["mode"]!="stopped","old window")
             m=metrics(rt,task,s["current"]["before"])
@@ -108,17 +113,32 @@ def command(rt,home,task,op,key=None,report=None,now=None):
             elif unresolved or base["uncertain"] or m["unresolved"]:action=run.stop(s,"receipt")
             elif m["violations"]:action=run.stop(s,"permission")
             elif m["duplicates"]:action=run.stop(s,"duplicate")
+            elif task in scan_guard.PERIODIC_WRITERS and m["scans"]:
+                with closing(ro(rt/"signals.sqlite3")) as ledger:
+                    match=(m["scans"]==1 and scan_guard.receipt_matches(
+                        ledger,task,run=slot,run_id=base["last"]))
+                if not match:action=run.stop(s,"write_uncertain")
+                elif op=="checkpoint":raise ValueError("already recorded")
+                elif op=="finish":action=run.finish(s,slot,report,m)
+                else:raise ValueError("unknown transition")
             elif op=="checkpoint":
-                action=run.stop(s,"write_uncertain") if m["scans"] else run.checkpoint(s,slot)
-            elif op=="finish":action=run.finish(s,slot,report,m)
+                action=run.checkpoint(s,slot)
+            elif op=="finish":
+                require(task==run.PREP,"missing scan receipt")
+                action=run.finish(s,slot,report,m)
             else:raise ValueError("unknown transition")
         with tempfile.NamedTemporaryFile(dir=folder,delete=False) as temp:
             temp.write(json.dumps(s,ensure_ascii=False,indent=2).encode("utf8"))
             temp.flush()
             os.fsync(temp.fileno())
         os.replace(temp.name,path)
-        return dict(action=action,run=slot,phase=s["current"]["phase"],mode=s["mode"],
+        result=dict(action=action,run=s["current"]["run"],phase=s["current"]["phase"],mode=s["mode"],
                     missing=sorted(run.CRITERIA[task]-set(s.get("passed",[]))))
+        if committed is not None:
+            result["recorded_run_id"]=committed
+        if task in scan_guard.PERIODIC_WRITERS and action in ("ONCE","LEGACY"):
+            result["next_command"]=f"python -B -X utf8 personal-signal-monitor/run_psm.py signals ingest runtime/<scan>.json --run {slot}"
+        return result
 
 if __name__=="__main__":
     parser=argparse.ArgumentParser()

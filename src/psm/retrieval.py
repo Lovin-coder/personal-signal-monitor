@@ -14,7 +14,7 @@ from contextlib import closing
 from uuid import uuid4
 
 from . import note_watch, outages, search_budget, xhs_routes, zhihu_quota as quota
-from .retrieval_safe import safe_payload
+from .retrieval_safe import safe_payload, filter_candidates
 from .signals import CST, require
 from . import research_policy as policy, research_scope, xhs_scheduler, xhs_comments
 from .research_policy import (READ_TOOLS as TOOLS, MANUAL_SEARCH_TASK, allowed,
@@ -185,6 +185,12 @@ def acquire(db, req, clock, *, checked=False, waiter=None):
     binding = research_scope.resolve(task, req.get("research_scope"), req.get("announcement_gap"))
     from . import bound_actions
     bound_actions.authorize(db,req,binding)
+    # A legacy read cannot bypass a scoped unknown by dropping the binding.
+    if (not binding and task in policy.SEARCH_TASKS and research_scope.exists(db) and db.execute(
+            """SELECT 1 FROM calls c JOIN research_receipts r ON r.call_id=c.id
+               WHERE c.task=? AND c.cache_key=? AND c.status='unknown' LIMIT 1""",(task,key)).fetchone()):
+        if waiter:db.execute("DELETE FROM xhs_waiters WHERE id=?",(waiter.id,))
+        return {"status":"blocked","reason":"unresolved_request"}
     if binding:
         require((provider,tool)==("xhs","user_profile") or (provider, tool) in policy.EVIDENCE_OPS.values() or
                 policy.periodic_source(task,provider,tool), "不支持的取证操作")
@@ -309,7 +315,7 @@ def acquire(db, req, clock, *, checked=False, waiter=None):
         # to the source. Do not advance the caller's cursor for invisible material.
         visible = not binding or research_scope.owns(db,binding,hit["origin"],cache_source=True)
         if visible:
-            data = scoped_payload(task,json.loads(hit["data"]))
+            data,_ = filter_candidates(task,provider,tool,scoped_payload(task,json.loads(hit["data"])))
             out["payload"] = data
         if visible and state == "cache":
             out["delta"] = delta(db, task, note, data, stamp, False)
@@ -360,10 +366,14 @@ def finish(db, req, clock):
     out = dict(id=row["id"])
     if provider == "xhs":
         out["instance"] = "B" if scope == "xhs_b" else "A"
+    from . import receipt_counts
+    local_write=row["expires"]>now and receipt_counts.proven(db,row,req)
     if row["expires"] <= now:
         status = "unknown"
     if status in OK:
-        data = scoped_payload(row["task"],safe_payload(req.get("payload", {})))
+        incoming,filtered=filter_candidates(row["task"],provider,tool,req.get("payload", {}))
+        if filtered:out["filtered"]=True
+        data = scoped_payload(row["task"],safe_payload(incoming))
         if status=="partial":
             data["partial"] = True
         if row["note"]:
@@ -385,7 +395,7 @@ def finish(db, req, clock):
             # An incomplete response can still help the caller. Keep the
             # single-request recovery gate until live business evidence returns.
             gate = db.execute("SELECT reason FROM circuits WHERE provider=?", (scope,)).fetchone()
-            if not ((provider in search_budget.TOOLS or provider == "xhs") and tool in outages.DIAGNOSTICS) and not (gate and gate["reason"] in TEMPORARY_LIMITS and
+            if status=="success" and not ((provider in search_budget.TOOLS or provider == "xhs") and tool in outages.DIAGNOSTICS) and not (gate and gate["reason"] in TEMPORARY_LIMITS and
                     (not outages.usable(row, data) or status != "success" or outages.unresolved(db, provider, scope))):
                 breaker(db, scope, "success", now)
             if row["note"]:
@@ -401,7 +411,7 @@ def finish(db, req, clock):
             started = dt.datetime.fromisoformat(row["started"])
             quota.exhausted(db, tool, started)
             out.update(reason="daily_quota", retry_at=quota.midnight(started))
-    else:
+    elif not local_write:
         breaker(db, scope, status, now)
         if provider in ("baidu","baidu_fetch") and status == "quota" and req.get("error_code") == "QUOTA_USER_DAILY_FREE":
             # The provider explicitly reported a daily free allowance failure.
@@ -413,6 +423,8 @@ def finish(db, req, clock):
     db.execute("UPDATE calls SET status=?,finished=?,units=?,unit=? WHERE id=?",
                (status,stamp,units,unit,row["id"]))
     out["status"] = status
+    if row["task"] in policy.SEARCH_TASKS:
+        receipt_counts.record(db,row,req,status,local_write)
     if status in FAIL:
         db.execute("DELETE FROM xhs_comment_parts WHERE call_id=?", (row["id"],))
         code = quota.error_code(req.get("error_code"))
@@ -422,7 +434,7 @@ def finish(db, req, clock):
             out["error_code"] = "CONNECT_FAILED"
         db.execute("INSERT INTO call_diagnostics VALUES(?,?,?)",
                    (row["id"], out.get("reason", status), out.get("error_code")))
-        outages.report(db, row, out.get("reason", status), stamp, scope=scope)
+        if not local_write:outages.report(db, row, out.get("reason", status), stamp, scope=scope)
         out["fallback"] = True
         gate = db.execute("SELECT * FROM circuits WHERE provider=?", (scope,)).fetchone()
         out["manual"] = bool(gate and gate["until_ts"] is None)

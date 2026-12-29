@@ -177,7 +177,8 @@ class RetrievalTests(unittest.TestCase):
     def test_half_open_gate_admits_one_business_request_across_distinct_keys(self):
         provider = "zhihu"
         search = "zhihu_search"
-        self.complete(self.begin(provider=provider, tool=search))
+        # A complete public hit is required for the long TTL. A missing URL is partial.
+        self.end(self.begin(provider=provider, tool=search),payload={"items":[dict(DOC,url="https://example.org/a",summary="news")]})
         self.end(self.begin(params={"query": "restricted"}, provider=provider, tool=search), "restricted")
         self.move(1800)
         # A cache hit and an availability check cannot consume the next real attempt.
@@ -197,7 +198,7 @@ class RetrievalTests(unittest.TestCase):
         other, = [c for c in calls if c["status"] != "running"]
         self.assertIn(other["status"], ("busy", "blocked"))
         self.assertEqual(self.request("status")["inflight"], 1)
-        self.complete(live)
+        self.end(live,payload={"items":[dict(DOC,url="https://example.org/confirmed",summary="verified")]})
         # Normal per-key concurrency resumes after a successful business response.
         for query in ("first", "second"):
             ticket = self.begin(params={"query": query}, provider=provider, tool=search)

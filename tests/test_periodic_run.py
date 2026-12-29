@@ -1,7 +1,7 @@
 """Synthetic heartbeat, evidence and business windows. Does not use any installed account."""
 from contextlib import closing
 from datetime import datetime,timedelta
-import hashlib,json,sqlite3,sys,tempfile,unittest
+import hashlib,json,os,sqlite3,sys,tempfile,unittest
 from pathlib import Path
 from unittest.mock import patch
 from psm import periodic_run as pr, retrieval, signals, job_review, winter_review
@@ -21,8 +21,14 @@ class Window(unittest.TestCase):
         retrieval.dispatch(dict(op="status"),self.gate,self.now)
         with closing(sqlite3.connect(self.home/"sqlite/codex.db")) as c,c:
             c.execute("CREATE TABLE automations(id,kind,status,target_thread_id,rrule,prompt,last_run_at)")
-            c.execute("INSERT INTO automations VALUES('demo','heartbeat','ACTIVE','fixture','demo','fixture',?)",
+            c.execute("INSERT INTO automations VALUES('demo','heartbeat','ACTIVE','fixture','FREQ=DAILY;BYHOUR=11,18;BYMINUTE=0;BYSECOND=0','fixture',?)",
                       (self.now.timestamp()*1000,))
+        home=patch.dict(os.environ,CODEX_HOME=str(self.home))
+        home.start()
+        self.addCleanup(home.stop)
+        clock=patch('psm.scan_guard.datetime',wraps=datetime)
+        clock.start().now.side_effect=lambda zone:self.now.astimezone(zone)
+        self.addCleanup(clock.stop)
         guard=patch('socket.socket.connect',side_effect=AssertionError("offline"))
         guard.start()
         self.addCleanup(guard.stop)
@@ -30,18 +36,20 @@ class Window(unittest.TestCase):
     def seed(self,task):
         folder=self.dir/"periodic"/task
         folder.mkdir(parents=True)
-        b=dict(id="demo",task=task,target="fixture",rrule="demo",hours=[11,18],minute=0,
+        b=dict(id="demo",task=task,target="fixture",rrule="FREQ=DAILY;BYHOUR=11,18;BYMINUTE=0;BYSECOND=0",hours=[11,18],minute=0,
                previous=0,prior_unknown=[],digest=hashlib.sha256(b'fixture').hexdigest())
         (folder/"binding.json").write_text(json.dumps(b))
         (folder/"state.json").write_text(json.dumps(dict(task=task,mode="trial")))
-        if task!=pr.PREP:
-            with closing(sqlite3.connect(self.ledger)) as c:c.executescript(signals.SCHEMA)
+        if task!=pr.PREP:self.init_ledger()
 
-    def add(self,task,items):
+    def init_ledger(self):
+        with closing(sqlite3.connect(self.ledger)) as c:c.executescript(signals.SCHEMA)
+
+    def add(self,task,items,run=None):
         data=dict(task=task,status="ok",items=items)
         with closing(sqlite3.connect(self.ledger)) as c,c:
             c.row_factory=sqlite3.Row
-            result=signals.ingest(c,data,self.now.isoformat())
+            result=signals.ingest(c,data,self.now.isoformat(),run=run)
         return data,result
 
     def test_all_windows_use_real_ledger_and_recover(self):
@@ -64,7 +72,7 @@ class Window(unittest.TestCase):
                     payload=dict(items=[dict(url=url,title="公开")])),self.gate,self.now)
                 self.assertEqual(call('checkpoint',run)['action'],'ONCE')
                 with self.assertRaises(ValueError):call('checkpoint',run)
-                if task!=pr.PREP:self.add(task,[])
+                if task!=pr.PREP:self.add(task,[],run)
                 report=dict(outcome="ok",checks={k:'pass' for k in pr.CRITERIA[task]})
                 result=call("finish",run,report)
                 self.assertEqual(result["action"],"ACCEPTED" if task==pr.PREP else
@@ -85,8 +93,59 @@ class Window(unittest.TestCase):
             self.assertEqual(pr.start(s,"cycle-3",{}),"RECONCILE")
             self.assertEqual(pr.start(s,"cycle-4",{}),"LEGACY")
 
+    def test_old_collect_requires_reconciliation_and_retains_its_id(self):
+        self.seed(pr.BANK)
+        def action():
+            return periodic.command(self.dir,self.home,pr.BANK,'begin',now=self.now)
+        def advance():
+            self.now+=timedelta(days=1)
+            with closing(sqlite3.connect(self.home/"sqlite/codex.db")) as c,c:
+                c.execute("UPDATE automations SET last_run_at=?",(self.now.timestamp()*1000,))
+        first=action()
+        advance()
+        blocked=action()
+        self.assertEqual((blocked["action"],blocked["run"]),("STOP_RECONCILE",first["run"]))
+        s=json.loads((self.dir/"periodic"/pr.BANK/"state.json").read_text())
+        self.assertEqual(s["current"]["phase_before_stop"],"collect")
+        self.assertEqual(s["reason"],"write_uncertain")
+        self.assertEqual(action()["action"],"RECONCILE")
+        advance()
+        self.assertEqual(action()["action"],"RECONCILE")
+
+    def test_confirmed_prewrite_interruption_never_replays_either_window(self):
+        s=dict(task=pr.BANK,mode="trial",current=dict(run="cycle-1",phase="failed",
+               before={},reconciled_through="cycle-2",incomplete=["interrupted_before_write"]))
+        self.assertEqual(pr.start(s,"cycle-1",{}),"SKIP")
+        self.assertEqual(pr.start(s,"cycle-2",{}),"SKIP")
+        self.assertEqual(pr.start(s,"cycle-3",{}),"TRIAL")
+        self.assertEqual(pr.start(s,"cycle-3",{}),"RESUME")
+        self.assertEqual(pr.checkpoint(s,"cycle-3"),"ONCE")
+        self.assertEqual(pr.start(s,"cycle-4",{}),"STOP_RECONCILE")
+        self.assertEqual(s["current"]["phase_before_stop"],"cleared")
+        self.assertEqual(pr.start(s,"cycle-5",{}),"RECONCILE")
+
+    def test_partial_ledger_cannot_be_promoted_by_an_ok_report(self):
+        task=pr.FIT
+        self.init_ledger()
+        before=periodic.snapshot(self.dir,task)
+        with closing(sqlite3.connect(self.ledger)) as c,c:
+            c.row_factory=sqlite3.Row
+            signals.ingest(c,dict(task=task,status="partial",error="missing original",items=[]),self.now.isoformat())
+        metrics=periodic.metrics(self.dir,task,before)
+        self.assertEqual(metrics["scan_status"],"partial")
+        metrics.update(captured=3,web_bodies=2)
+        s=dict(task=task,mode="trial")
+        pr.start(s,"cycle-1",before)
+        pr.checkpoint(s,"cycle-1")
+        report=dict(outcome="ok",checks=dict.fromkeys(pr.CRITERIA[task],"pass"))
+        self.assertEqual(pr.finish(s,"cycle-1",report,metrics),"INSUFFICIENT")
+        self.assertEqual(s["current"]["outcome"],"partial")
+        self.assertNotIn("first_verified",s)
+        self.assertFalse(s.get("passed"))
+        self.assertEqual(s["current"]["reported_outcome"],"ok")
+
     def test_soe_attachment_and_fit_identity(self):
-        self.seed(pr.SOE)
+        self.init_ledger()  # standalone page composition, not a scheduled run
         page=self.dir/"jobs.html"
         def ingest(task,items):
             data,res=self.add(task,items)
@@ -114,7 +173,7 @@ class Window(unittest.TestCase):
         self.assertEqual(later[1]["details"]["degree"],"硕士")
 
     def test_winter_terms_and_channel(self):
-        self.seed(pr.WINTER)
+        self.init_ledger()  # standalone page composition, not a scheduled run
         page=self.dir/"review.html"
         page.write_text("before"+winter_review.START+"[]</script>"+winter_review.END+"winterInit();filter()after",encoding="utf8")
         row=dict(kind="internship",key="示例/寒假/成都/数据",title="数据实习",source="official",url="https://example.org/news",
@@ -128,6 +187,54 @@ class Window(unittest.TestCase):
         self.assertEqual((first['idx'],first['entry']),(later['idx'],later['entry']))
         self.assertIn("住宿自理",str(first))
         self.assertIn("提供住宿",str(later))
+
+    def test_prep_reviewed_capture_does_not_replay_or_unblock_other_unknowns(self):
+        task=pr.PREP
+        self.seed(task)
+        folder=self.dir/"periodic"/task
+        def start():
+            return periodic.command(self.dir,self.home,task,"begin",now=self.now)
+        def advance():
+            self.now+=timedelta(hours=7)
+            with closing(sqlite3.connect(self.home/"sqlite/codex.db")) as c,c:
+                c.execute("UPDATE automations SET last_run_at=?",(self.now.timestamp()*1000,))
+        def lookup(run,subject,public_term):
+            return retrieval.dispatch(dict(op="begin",task=task,provider="web",tool="search",
+                params={"search_query":[{"q":public_term}]},research_scope=dict(run=run,subject=subject)),
+                self.gate,self.now)
+        first=start()
+        original=lookup(first["run"],"review","public example")
+        retrieval.dispatch(dict(op="end",id=original["id"],status="unknown"),self.gate,self.now)
+        periodic.command(self.dir,self.home,task,"stop",first["run"],"receipt",self.now)
+        advance()
+        self.assertEqual(start(),dict(action="RECONCILE",reason="unsettled"))
+        # A separately verified pre-write failure is closed only for this window.
+        # The original call and its exact-query protection must remain unchanged.
+        b=json.loads((folder/"binding.json").read_text())
+        b["prior_unknown"].append(hashlib.sha256(original["id"].encode()).hexdigest())
+        (folder/"binding.json").write_text(json.dumps(b))
+        s=json.loads((folder/"state.json").read_text())
+        s["mode"]="trial"
+        s.pop("reason")
+        s["current"].update(phase="failed",incomplete=["interrupted_before_write"],
+                            outcome="failed",reconciled_through=first["run"])
+        (folder/"state.json").write_text(json.dumps(s))
+        next_run=start()
+        self.assertEqual(next_run["action"],"TRIAL")
+        self.assertNotEqual(first["run"],next_run["run"])
+        self.assertEqual(start()["action"],"RESUME")
+        for subject in ("review","renamed"):
+            replay=lookup(next_run["run"],subject,"public example")
+            self.assertEqual((replay["status"],replay["reason"]),("blocked","unresolved_request"))
+        self.assertEqual(periodic.snapshot(self.dir,task)["seq"],1)
+        new=lookup(next_run["run"],"new","different public topic")
+        self.assertEqual(new["status"],"running")
+        self.assertEqual(start()["action"],"RECONCILE")
+        retrieval.dispatch(dict(op="end",id=new["id"],status="unknown"),self.gate,self.now)
+        advance()
+        self.assertEqual(start()["action"],"RECONCILE")
+        self.assertEqual(len(periodic.snapshot(self.dir,task)["pending"]),2)
+        self.assertFalse(self.ledger.exists())
 
     def test_backup_integrity_and_prep_isolation(self):
         self.seed(pr.PREP)

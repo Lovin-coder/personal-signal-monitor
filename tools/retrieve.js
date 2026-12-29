@@ -138,6 +138,7 @@
     const id=x.contentid??x.id;
     return {
       id:typeof id==='string'||Number.isSafeInteger(id)?String(id):'',
+      invalidURL:[x.url,x.link,x.contenturl,x.sourceurl].some(v=>v!=null&&typeof v!=='string'),
       title:first(x.title,x.contenttitle),url:first(x.url,x.link,x.contenturl,x.sourceurl),
       summary:first(x.summary,x.contenttext,x.snippet,x.description,x.content,x.markdown),
       abstract:first(x.summary,x.snippet,x.description),
@@ -204,6 +205,36 @@
     const value=String(x.url||'').normalize('NFKC');
     return !/(?:^|[:./])(?:zhihu\.com|xiaohongshu\.com|xhslink\.com)\.?(?=[:/?#]|$)/i.test(value);
   }
+  function candidateAllowed(x,allowMissing){
+    if(x.invalidURL)return false;
+    if(!x.url)return allowMissing&&!!(x.body||x.abstract||x.summary);
+    if(!publicURL(x.url)||!eligibleRow(x))return false;
+    let u=x.url;
+    try{for(let n=0;n<3&&/%[\da-f]{2}/i.test(u);n++)u=decodeURIComponent(u)}
+    catch{return false}
+    return !/(?<![0-9a-z])(?:\d{17}[\dx]|1[3-9]\d{9})(?![0-9a-z])|@|(?:[?&])(?:access_key|password|token|cookie|sessionid|uid|userid|openid|auth|sig|sign|ticket|key)=/i.test(u)
+      && !(allowMissing&&/\/(?:people|profile|users?)\//i.test(u));
+  }
+  function selected(info,rows,sourceCount,missingOK=false){
+    const items=rows.filter(x=>candidateAllowed(x,missingOK));
+    const filtered=items.length!==sourceCount;
+    const partial=!!(filtered||info.partial||items.some(x=>!x.url||x.summary_truncated));
+    return {...info,status:partial?'partial':'success',partial,items,filtered,received:sourceCount};
+  }
+  function confirmCapture(reply,info,items,canDrop){
+    const excluded=reply.excluded_indices;
+    if(excluded===undefined){
+      if(reply.stored!==items.length)throw Error('incomplete capture');
+      return;
+    }
+    if(!canDrop||!Array.isArray(excluded)||!excluded.length||
+       excluded.some(n=>!Number.isSafeInteger(n)||n<0||n>=items.length)||
+       new Set(excluded).size!==excluded.length||reply.stored!==items.length-excluded.length)
+      throw Error('invalid capture exclusions');
+    info.items=items.filter((_,n)=>!excluded.includes(n));
+    info.filtered=info.partial=true;
+    info.status='partial';
+  }
   function cleaned(value){
     return String(value||'').normalize('NFKC')
       .replace(/<script\b[^>]*>[\s\S]*?<\/script>|<[^>]*>/gi,' ')
@@ -222,7 +253,7 @@
     const flush=()=>{chunks.push(encode(group));group=[]};
     for(const [ordinal,item] of (info.items||[]).entries()){
       const url=publicURL(item.url);
-      const meta={ordinal,url:url.replace(/([?&])(?:uid|userid|openid|signature|auth|access_key)=[^&#]*/gi,'$1'),
+      const meta={ordinal,position:item.position??ordinal,url:url.replace(/([?&])(?:uid|userid|openid|signature|auth|access_key)=[^&#]*/gi,'$1'),
         date:item.date,published_at:item.published_at,
         created_at:item.created_at,edited_at:item.edited_at,summary_truncated:item.summary_truncated};
       const values={title:cleaned(item.title),summary:cleaned(item.abstract),body:cleaned(item.body)};
@@ -248,10 +279,10 @@
     flush();
     if(chunks.length>512)throw Error('public capture too large');
     for(const [part,chunk] of chunks.entries()){
-      const reply=await subprocess({op:'_public_part',scope,id:ticket.id,part,total:chunks.length,chunk},
+      const reply=await subprocess({op:'_public_part',scope,id:ticket.id,...info.usage,part,total:chunks.length,chunk},
         'python -B -X utf8 personal-signal-monitor/tools/research.py');
-      if(part+1===chunks.length?reply.stored!==info.items.length:reply.next!==part+1)
-        throw Error('incomplete discovery capture');
+      if(part+1===chunks.length)confirmCapture(reply,info,info.items,true);
+      else if(reply.next!==part+1||reply.excluded_indices!==undefined)throw Error('incomplete discovery capture');
     }
   }
   const followups={web_find:'find',web_click:'click',pdf_page:'screenshot'};
@@ -390,9 +421,11 @@
       const body=String(x.summary||'');
       const title=String(x.title||'');
       const safe=text=>scrub(text,text.length+1).replace(/0\d{2,3}[- ]?\d{7,8}/g,'[略]');
-      items.push({url,title:safe(title),summary:safe(body),links:x.links,
+      items.push({url,title:safe(title),summary:safe(body),links:x.links,position:x.position,
         summary_truncated:!!x.summary_truncated,date:scrub(x.published_at??x.date,48)});
     }
+    // Do not reintroduce an item rejected by publicURL when projecting the cache.
+    if(info.received!==undefined||info.filtered)info.items=items;
     const json=JSON.stringify({items,partial,tool_bytes:bytes,action:info.action,pixels:info.pixels,total_pages:info.total_pages});
     const pieces=[];
     let part='',length=0;
@@ -404,17 +437,22 @@
     if(part)pieces.push(part);
     if(pieces.length>512)throw Error('public capture too large');
     for(let i=0;i<pieces.length;i++){
-      const reply=await subprocess({op:'_public_part',scope,id:ticket.id,part:i,total:pieces.length,chunk:pieces[i]},
+      const reply=await subprocess({op:'_public_part',scope,id:ticket.id,...info.usage,part:i,total:pieces.length,chunk:pieces[i]},
         'python -B -X utf8 personal-signal-monitor/tools/research.py');
-      if(i+1===pieces.length?reply.stored!==items.length:reply.next!==i+1)throw Error('incomplete transport');
+      if(i+1!==pieces.length){
+        if(reply.next!==i+1||reply.excluded_indices!==undefined)throw Error('incomplete transport');
+        continue;
+      }
+      confirmCapture(reply,info,items,info.received!==undefined);
     }
-    if(partial)info.partial=true;
+    if(partial||info.partial){info.partial=true;info.status='partial'}
   }
   async function finishRead(ticket,info,cost,detail,raw,binding,searchCapture){
     if(binding&&['success','partial'].includes(info.status)){
+      info.usage=cost;
       try{await (searchCapture?captureSearch:capturePublic)(ticket,info,binding,utf8(JSON.stringify(raw)).length)}
       catch{
-        await rpc({op:'end',id:ticket.id,status:'unknown',...cost});
+        await rpc({op:'end',id:ticket.id,status:'unknown',capture_failure:'archive_error',capture_scope:binding,...cost});
         throw Error('Public capture unavailable. Reconcile the original receipt.');
       }
     }
@@ -425,6 +463,8 @@
     const payload=project(info,detail);
     const req={op:'end',id:ticket.id,status:info.status,error_code:info.error_code,
       payload,note_meta:info.note_meta,...cost};
+    if(Number.isSafeInteger(info.received))req.candidates={received:info.received,accepted:info.items.length};
+    if(info.parseGap)req.parse_gap=true;
     if(detail&&utf8(JSON.stringify(req)).length>17000){
       const comments=payload.comments;
       payload.comments=[];
@@ -493,47 +533,68 @@
       if((t==='search_feeds'||t==='user_profile')&&Array.isArray(data?.feeds)){
         if(!data.feeds.length&&failure(msg)!=='error')return {status:failure(msg)};
         const items=[];
+        const seenNotes=new Set();
         const scopedProfile=t==='user_profile'&&managedSearch&&!!localRpc?.capture;
-        for(const x of data.feeds){
-          if(!x?.noteCard||(!x.noteCard.user&&!scopedProfile)||!/^[0-9a-f]{24}$/i.test(x.id))continue;
+        for(const [position,x] of data.feeds.entries()){
+          if(!x?.noteCard||typeof x.noteCard!=='object'||Array.isArray(x.noteCard)||
+             (!scopedProfile&&(!x.noteCard.user||typeof x.noteCard.user!=='object'))||
+             typeof x.id!=='string'||!/^[0-9a-f]{24}$/i.test(x.id)||seenNotes.has(x.id))continue;
           if(scopedProfile){
             const owner=x.noteCard.user?.userId||x.noteCard.user?.user_id;
             if(owner&&owner!==args.user_id)continue;
-            items.push({id:x.id,title:x.noteCard.displayTitle??x.noteCard.title,
+            seenNotes.add(x.id);
+            items.push({id:x.id,position,title:x.noteCard.displayTitle??x.noteCard.title,
               url:'https://www.xiaohongshu.com/explore/'+x.id,
               summary:x.noteCard.desc??x.noteCard.description,date:x.noteCard.time??x.noteCard.publishTime});
             continue;
           }
+          seenNotes.add(x.id);
           const user=x.noteCard.user;
           if(t==='search_feeds' && x.xsecToken)
             newHandles.set(x.id,{token:x.xsecToken,userId:user.userId||user.user_id,
                                  profileToken:user.xsecToken||x.xsecToken});
-          items.push({id:x.id,title:x.noteCard.displayTitle,author:x.noteCard.user.nickname,
+          items.push({id:x.id,position,title:x.noteCard.displayTitle,author:x.noteCard.user.nickname,
             url:'https://www.xiaohongshu.com/explore/'+x.id,comment_count:parseInt(x.noteCard.interactInfo?.commentCount,10)});
         }
-        if(scopedProfile){
-          const partial=!!(data.hasMore||data.has_more||items.length!==data.feeds.length);
-          return {status:partial?'partial':'success',partial,items};
-        }
-        return {status:items.length?'success':'partial',items};
+        const partial=!!(data.hasMore||data.has_more||data.partial||items.length!==data.feeds.length);
+        return {status:partial?'partial':'success',partial,items,received:data.feeds.length};
       }
       if(t==='get_feed_detail'&&data?.note){
         const n=data.note;
-        if(n.noteId&&n.noteId!==args.feed_id)return {status:'error'};
+        if([n.noteId,n.note_id,n.id].some(v=>v!=null&&v!==args.feed_id))return {status:'error'};
         const id=args.feed_id, count=parseInt(n.interactInfo?.commentCount,10);
         const list=data.comments?.list;
         const comments=[];
-        let partial=!Array.isArray(list)||!!data.comments?.hasMore;
-        for(const c of list||[]){
-          comments.push({id:c.id,text:c.content,date:c.createTime});
-          for(const reply of c.subComments||[])comments.push({id:reply.id,parent_id:c.id,text:reply.content,date:reply.createTime});
-          if(c.subCommentHasMore||Number(c.subCommentCount)>(c.subComments||[]).length)partial=true;
+        let partial=!Array.isArray(list)||!!data.comments?.hasMore||!!data.comments?.has_more||
+          !!data.comments?.truncated||!!data.partial||!!n.truncated;
+        const seen=new Set();
+        function append(row,parent){
+          const key=ident(row?.id);
+          const explicit=row?.parent_id??row?.parentId??row?.parentCommentId;
+          if(!key||seen.has(key)||/xsec|token|secret|cookie|authorization|signature|bearer|api[_-]?key/iu.test(key)||
+             typeof row?.content!=='string'||!row.content.trim()||
+             (explicit&&explicit!==parent)||row.noteId&&row.noteId!==id){
+            partial=true;return false;
+          }
+          seen.add(key);
+          if(row.truncated||row.contentTruncated||row.hasMore)partial=true;
+          comments.push({id:key,...(parent?{parent_id:parent}:{}),text:row.content,date:row.createTime});
+          return true;
+        }
+        for(const c of Array.isArray(list)?list:[]){
+          if(!append(c,'')&&(!ident(c?.id)||seen.has(ident(c.id))||c.parentId||c.parent_id||c.noteId&&c.noteId!==id))continue;
+          const sub=c.subComments;
+          if(sub!=null&&!Array.isArray(sub)){partial=true;continue}
+          for(const reply of sub||[])append(reply,c.id);
+          if(c.subCommentHasMore||c.sub_comment_has_more||Number(c.subCommentCount)>(sub||[]).length)partial=true;
         }
         if(count>comments.length)partial=true;
         if(!n.title&&!n.desc&&!(n.imageList||[]).length)return {status:failure(msg)};
         return {status:partial?'partial':'success',partial,comments,note_meta:noteMeta(n,args.load_all_comments),items:[{id,title:n.title,author:n.user?.nickname,date:n.time,
           url:'https://www.xiaohongshu.com/explore/'+id,summary:n.desc,comment_count:count}]};
       }
+      if(t==='search_feeds'&&d&&failure(msg)==='error')
+        return {status:'partial',items:[],partial:true,parseGap:true};
       if(t==='check_login_status')return {status:/已登录|已登陆|logged in/i.test(str)&&!/未登录|not logged/i.test(str)?'success':failure(str)};
       return {status:failure(msg)};
     }
@@ -543,26 +604,41 @@
     }
     if(p==='web'){
       const chunks=str.split(/-{30,}/).map(x=>x.trim());
-      const items=chunks.map(x=>{
+      const items=chunks.map((x,position)=>{
         const first=x.split('\n')[0],found=first.match(/\((https?:\/\/[^\s)]+)/);
         if(!found||/^Internal Error/.test(first))return null;
-        return {url:found[1],title:first.split(' (http')[0],summary:x.slice(first.length),
+        return {position,url:found[1],title:first.split(' (http')[0],summary:x.slice(first.length),
           links:pageLinks(x, data?.links)};
       }).filter(Boolean);
+      if(t==='search'&&managedSearch){
+        if(!items.length){
+          if(Array.isArray(data?.items)&&!data.items.length)return selected({},[],0);
+          return {status:'partial',partial:true,parseGap:true,items:[],filtered:true};
+        }
+        return selected({},items,chunks.length);
+      }
       return items.length?{status:'success',items,partial:items.length<chunks.length}:{status:'error'};
     }
     if(['zhihu','bailian','baidu','tavily'].includes(p)){
       const rows=Array.isArray(data)?data:[data?.items,data?.Items,data?.pages,data?.Pages,
         data?.results,data?.web,data?.documents].find(Array.isArray);
       if(rows){
-        const all=rows.filter(x=>x&&typeof x==='object'&&!Array.isArray(x)).map(searchRow);
-        const items=all.filter(eligibleRow);
-        const partial=items.length!==rows.length||[data.has_more,data.hasMore,data.HasMore,data.partial,d?.partial].includes(true);
-        return {status:partial?'partial':'success',partial,items,searchRows:true,filtered:items.length!==all.length};
+        const all=rows.flatMap((x,position)=>x&&typeof x==='object'&&!Array.isArray(x)?[{...searchRow(x),position}]:[]);
+        const partial=[data.has_more,data.hasMore,data.HasMore,data.partial,d?.partial].includes(true);
+        const result=selected({partial,searchRows:true},all,rows.length,searchPair(p,t));
+        if((p==='baidu'||p==='tavily')&&partial)delete result.received;
+        return result;
       }
     }
     const arr=Array.isArray(data)?data:[data?.web,data?.results,data?.items,data?.documents].find(Array.isArray);
-    if(arr)return {status:'success',items:arr.map(x=>({title:x.title,url:x.url||x.link,summary:x.description||x.snippet||x.content||x.markdown,date:x.date}))};
+    if(arr){
+      const hits=arr.flatMap((x,position)=>x&&typeof x==='object'&&!Array.isArray(x)?[{
+        position,title:x.title,url:x.url||x.link,summary:x.description||x.snippet||x.content||x.markdown,date:x.date}]:[]);
+      if(t==='firecrawl_search'&&managedSearch)return selected({partial:data?.partial||data?.hasMore},hits,arr.length);
+      return {status:'success',items:hits};
+    }
+    if(managedSearch&&(searchPair(p,t)||t==='firecrawl_search'))
+      return {status:'partial',items:[],partial:true,filtered:true,parseGap:true};
     if(typeof data?.markdown==='string')return {status:'success',items:[{url:args.url,title:data.metadata?.title,summary:data.markdown}]};
     if(!str.trim()||(!d&&str.length<120&&failure(msg)!=='error'))return {status:failure(msg)};
     // Unknown textual schema is usable live but not suitable as a full cached result.
@@ -702,10 +778,11 @@
       if(!info.searchRows){info.items=[];info.partial=true}
       if(info.items.some(x=>!publicURL(x.url)||(!x.abstract&&!x.body)||x.summary_truncated))info.partial=true;
     }
+    if(info.partial&&info.status==='success')info.status='partial';
     const result=await finishRead(ticket,info,cost,xhs&&tool==='get_feed_detail',r,binding,discovery);
     // Never serialize raw responses or the note handles into history or cache.
     if(provider==='firecrawl'&&tool==='firecrawl_credit_usage'&&result.status==='success')observeCredit(r);
-    if(!xhs&&options.onLive&&!info.filtered&&['success','partial'].includes(result.status))options.onLive(r);
+    if(!xhs&&options.onLive&&!info.filtered&&!result.filtered&&['success','partial'].includes(result.status))options.onLive(r);
     if(ticket.capture_scope && ['success','partial'].includes(result.status)){
       result.capture_scope=ticket.capture_scope;
       result.evidence=await research({op:'page',id:result.id},ticket.capture_scope);

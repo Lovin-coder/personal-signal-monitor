@@ -62,7 +62,8 @@ flowchart TB
 | --- | --- |
 | 多个任务如何共用有限的检索资源？ | [请求调度器](src/psm/retrieval.py)用 SQLite 短事务登记许可和租约，事务外读取上游，再按请求结算。账号故障、共享限制和任务权限分别判断。 |
 | 如何让模型少读，又能核对原文？ | [证据库](src/psm/evidence_store.py)在展示截短前保存允许保留的规范化正文及版本。[上下文管理器](src/psm/context_manager.py)先给候选，再按回执和范围回查。本地回读不会补发网络请求。 |
-| 任务中断后如何避免重复交付？ | [周期状态机](src/psm/periodic_run.py)以计划窗口识别同轮接续。[业务台账](src/psm/signals.py)把检索命中、提醒与送达分开记录。外发结果不明先对账。 |
+| 一批检索结果里只有部分可用，怎么办？ | [逐条筛选](docs/周期任务接入与隔离联验.md#r1-候选逐条拒收与服务故障隔离)保留合规候选及原位置，披露覆盖缺口。全部被过滤时不能推断没有线索。 |
+| 任务中断后如何避免重复入账？ | [写入保护](src/psm/scan_guard.py)先核对任务、计划窗口和许可。五项定时扫描按任务与窗口提交唯一回执，业务记录和回执一起提交或回滚。重新进入时先核对已提交的编号，外部送达另行核实。 |
 
 四川以五个合格周期为观察期，其他任务按各自的证据条件验收。同轮恢复不重复计数，缺失证据在后续正常业务中补核，只有关键异常才回退。[接入范围与试验条件](docs/周期任务接入与隔离联验.md)
 
@@ -76,8 +77,9 @@ flowchart TB
 | 已过宽限，宿主在线且完整记录证明没有触发 | 提示核查漏跑 |
 | 只有零条检索记录，缺少宿主在线证据 | 证据不足，保留未知 |
 | 原操作回执不明，或页面落后于台账 | 标出未决操作或展示缺口，不重发 |
+| 旧请求已核实隔离，新请求又出现未决 | 保留历史隔离数，同时报告当前阻塞，不重放旧请求 |
 
-**本仓库交付** [只读采集器](src/psm/ops_readonly.py)、[标准输出接口](tools/ops_export.py)、[合成状态契约](src/psm/ops_snapshot.py)与[联验回归](tests/test_ops_snapshot.py)。它们只导出最少的状态、计数与时间，不把聊天、邮件、审核意见或网页正文交给诊断模型。
+**本仓库交付** [只读采集器](src/psm/ops_readonly.py)、[原接口](tools/ops_export.py)、[区分阻塞与隔离的 v2 接口](tools/ops_export_v2.py)、[合成状态契约](src/psm/ops_snapshot.py)与[联验回归](tests/test_ops_snapshot.py)。它们只导出最少的状态、计数与时间，不把聊天、邮件、审核意见或网页正文交给诊断模型。
 
 **独立运行的观察器** 在本机按计划读取摘要，先用 Python 判断并去重，疑难情况才按需请求模型解释。观察器不执行恢复。实际系统计划、模型配置和巡检服务不在本仓库中。参见[诊断边界与六项导出协议](docs/六项公开状态只读导出.md)。
 
@@ -108,10 +110,12 @@ python -B -X utf8 -m unittest discover -s tests -p "test_ops_snapshot.py"
 
 ## 验证记录
 
-2026-12-28 阶段回归在干净的公开代码副本完成。主测试集通过 **342 项 Python 测试**，四川离线示例另有 **20 项**，JavaScript 共 **13 个脚本**（含四川桥接）。各轮开发中重复执行的测试不累加。
+2026-12-29 在公开版干净副本完成离线回归。主测试集通过 **389 项 Python 测试**，四川离线示例另有 **24 项**。下方列出 **13 个 JavaScript 脚本**（含四川桥接），本机另通过 1 个依赖 Windows 专用环境的模拟凭据存储测试。真实任务的周期验收单独统计。
 
 | 可复核的结果 | 能说明什么 |
 | --- | --- |
+| [单次写入](tests/test_periodic_guard.py) · [接续规则](docs/周期任务接入与隔离联验.md#四项周期任务的单次写入) | 四项周期任务提前入账、并发提交、错用文件和写后中断时如何处理 |
+| [检索桥逐条筛选](tests/test_candidate_isolation.js) · [故障隔离](tests/test_receipt_isolation.py) · [只读导出](tests/test_ops_v2.py) | 区分正常空结果、部分拒收、全部拒收、当前阻塞与历史隔离 |
 | [四川五周期样例](examples/sc_trial/README.md) | 部分覆盖不凑数，同一周期重启不重复入账，通过后继续新版，关键错误可回退 |
 | [搜索与回查](tests/test_full_search.js) · [补充取证](tests/test_bound_actions.js) | 模拟百炼与知乎长结果、跨轮拒绝、禁用来源过滤、网页父子回执、页图完整性及作者归属 |
 | [L5 合成联验](docs/周期任务接入与隔离联验.md#l51-状态接口与-l5-盲测) · 28 个样本、17 类状态 | 独立诊断与预先保留的期望逐条一致，重复输出和执行请求均为 0。可在本仓库复核首轮答卷 |
@@ -161,9 +165,11 @@ node tests/test_winter_ui.js
 node tests/test_review_transfer.js
 node tests/test_note_bridge.js
 node tests/test_periodic_bridge.js
+node tests/test_candidate_isolation.js
 node tests/test_research_bridge.js
 node tests/test_full_search.js
 node tests/test_bound_actions.js
+python -B -X utf8 examples/ops_joint.py
 python -B -X utf8 examples/sc_trial/test_trial.py
 node examples/sc_trial/test_sc.cjs
 ```

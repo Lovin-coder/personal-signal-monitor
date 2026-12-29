@@ -34,6 +34,38 @@ class PublicCapture(unittest.TestCase):
         return retrieval.dispatch(dict(op="end",id=ticket["id"],status="success",
                             payload=dict(items=[dict(url=URL,summary="short")])),self.db,self.clock)
 
+    def test_prep_search_rejects_unsafe_urls_per_item_even_in_multiple_parts(self):
+        task=TASKS[-1]
+        t=retrieval.dispatch(dict(op="begin",task=task,provider="web",tool="search",
+            params={"search_query":[{"q":"public assessment"}]},research_scope=self.scope),self.db,self.clock)
+        rejected={3,4}
+        rows=[dict(url="https://example.org/post/123456789012345678" if n in rejected else URL+str(n),
+                   title="DISCARD_ROW" if n in rejected else "模拟公开资料",summary="内容"*260) for n in range(9)]
+        wire=json.dumps(dict(items=rows,partial=False),ensure_ascii=False)
+        parts=[wire[:1700],wire[1700:3400],wire[3400:]]
+        for n,chunk in enumerate(parts):
+            res=self.local("_public_part",task,id=t["id"],part=n,total=len(parts),chunk=chunk)
+            if n<2:self.assertEqual(res,dict(next=n+1))
+        self.assertEqual(res,dict(stored=7,excluded_indices=[3,4]))
+        docs=EvidenceStore(self.db,task).observation(t["id"])
+        self.assertEqual([doc["url"] for _,doc in docs],[URL+str(i) for i in range(9) if i not in rejected])
+        self.assertTrue(all(doc["coverage"]["partial"] for _,doc in docs))
+        self.assertNotIn("DISCARD_ROW",str(docs))
+        with closing(sqlite3.connect(self.db)) as c:
+            self.assertEqual(c.execute("select count(*) from periodic_parts").fetchone()[0],0)
+
+    def test_single_documents_still_reject_bad_source(self):
+        bad="https://example.org/article/123456789012345678"
+        for task,op in ((TASKS[-1],"open"),(TASKS[2],"open")):
+            args={"search_query":[{"q":"public item"}]} if op=="search" else {"open":[{"ref_id":URL}]}
+            t=retrieval.dispatch(dict(op="begin",task=task,provider="web",tool=op,
+                params=args,research_scope=self.scope),self.db,self.clock)
+            with self.assertRaisesRegex(ValueError,"invalid public result"):
+                self.capture(t,[dict(url=bad,summary="discard")],task)
+            self.assertEqual(EvidenceStore(self.db,task).refs(t["id"]),[])
+            retrieval.dispatch(dict(op="end",id=t['id'],status="unknown"),self.db,self.clock)
+            self.clock+=timedelta(hours=4)
+
     def test_scope_replay_and_foreign_cache(self):
         first=self.begin()
         self.capture(first,[dict(url=URL,summary="材料"*400+"办理方式",title="公告")])

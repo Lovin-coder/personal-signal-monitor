@@ -515,6 +515,10 @@ def verify(envelope):
 
 
 def export(runtime, host, at=None):
+    return _export(runtime,host,at)
+
+
+def _export(runtime,host,at,*,states=None):
     at=(at or datetime.now(BEIJING)).astimezone(BEIJING).replace(microsecond=0)
     keys={}
     for i in range(6):
@@ -531,6 +535,7 @@ def export(runtime, host, at=None):
             row=observe(i,observations[i],state,modified,at,runtime)
             verify_row={k:v for k,v in row.items() if k!="phase"}
             validate(verify_row)
+            if states is not None:states[i]=state
         except LOCAL_ERRORS:
             try:
                 slot=Schedule.read(observations[i]).nominal
@@ -540,3 +545,171 @@ def export(runtime, host, at=None):
                 row=missing(i)
         records.append(row)
     return verify(dict(version=FORMAT,as_of=stamp(at),records=records))
+
+
+# v2 reports current admission protection separately from the latest public window.
+V2 = "l5-readonly-2"
+_GATE = {"calls": CALLS["calls"] | {"id","tool","cache_key"},
+         "receipt_counts":{"call_id","received","accepted","stage","reason"}}
+
+
+def _unseen():
+    return dict(stage="unknown",reason="unknown",**dict.fromkeys(
+        ("received","accepted","rejected","blocking","isolated","next_allowed"),UNSEEN))
+
+
+def _gate(runtime,index,after,at,lower):
+    """The same reviewed ID list as the runner. No trace, time or expiry heuristic."""
+    from hashlib import sha256
+    from .receipt_counts import TOOLS
+    binding_file=paths(runtime,index)[0]
+    if index:
+        registered,_=snapshot(binding_file,16384)
+        prior=registered["prior_unknown"]
+        if registered.get("task",TASKS[index])!=TASKS[index] or not isinstance(prior,list) or not all(
+                isinstance(k,str) and re.fullmatch("[a-f0-9]{64}",k) for k in prior):
+            raise ValueError("invalid exception list")
+    else:
+        base,_=snapshot(binding_file.parent/"baseline.json",8000000)
+        prior=base["snapshot"]["unknown"]
+        if not isinstance(prior,dict):raise ValueError("invalid baseline")
+    task=TASKS[index]
+    with closing(open_readonly(runtime/"retrieval.sqlite3",_GATE)) as db:
+        # Single read snapshot. No schema initialization, backfill or access to archive bodies.
+        query="""SELECT c.id,c.cache_key,c.status,c.tool,c.started,c.finished,c.rowid AS seq,
+                 {} FROM calls c {} WHERE c.task=? AND
+                 (c.status IN ('unknown','running') OR c.rowid>?) ORDER BY c.rowid LIMIT 513"""
+        args=(task,after if after!=UNSEEN else 2**63-1)
+        try:
+            rows=db.execute(query.format("o.received,o.accepted,o.stage,o.reason",
+                       "LEFT JOIN receipt_counts o ON o.call_id=c.id"),args).fetchall()
+        except sqlite3.OperationalError as exc:
+            if "no such table: receipt_counts" not in str(exc):raise
+            rows=db.execute(query.format("NULL AS received,NULL AS accepted,NULL AS stage,NULL AS reason",""),args).fetchall()
+    if len(rows)>512 or len({r["id"] for r in rows})!=len(rows):raise ValueError("ambiguous rows")
+    unresolved=isolated=running=received=accepted=0
+    stage,reason="none","none"
+    known=after!=UNSEEN
+    candidate_calls=0
+    observed_archive=False
+    for r in rows:
+        status,cid=r["status"],r["id"]
+        if parse(r["started"])>at or (r["finished"] and parse(r["finished"])>at):
+            raise ValueError("future receipt")
+        if status=="running":running+=1
+        if status=="unknown":
+            unresolved+=1
+            if (sha256(cid.encode()).hexdigest() in prior if index else
+                    cid in prior and r["cache_key"] and prior[cid]==r["cache_key"]):
+                isolated+=1
+                # Reviewed history is not a current settlement error. A receipt without
+                # its own counters must never supply inferred candidate numbers.
+                if after!=UNSEEN and r["seq"]>after:
+                    observed_archive |= (r["stage"],r["reason"])==("capture","archive_error")
+                continue
+            if (r["stage"],r["reason"]) in (("capture","archive_error"),("capture","transport_unknown")):
+                stage,reason=r["stage"],r["reason"]
+            elif stage=="none":stage,reason="settlement","receipt_unknown"
+        if after==UNSEEN or r["seq"]<=after:continue
+        if parse(r["started"])<lower:known=False
+        if status in ("restricted","verification","quota","login"):
+            stage,reason="upstream","restricted"
+        elif r["reason"]=="invalid_response" and stage=="none":
+            stage,reason="parse","invalid_response"
+        if r["tool"] not in TOOLS or status in ("blocked","busy","cache","stale"):continue
+        candidate_calls+=1
+        n,m=number(r["received"]),number(r["accepted"])
+        if (status not in ("success","partial") or UNSEEN in (n,m) or m>n or
+                (m<n and status!="partial")):
+            known=False
+        else:
+            received+=n
+            accepted+=m
+    info=_unseen()
+    if known and candidate_calls:
+        info.update(received=received,accepted=accepted,rejected=received-accepted)
+        if received>accepted and stage=="none":
+            stage,reason="parse","filtered" if accepted else "all_filtered"
+    if observed_archive and stage=="none" and not running and not candidate_calls:
+        stage,reason="capture","archive_error"
+    info.update(blocking=unresolved-isolated+running,isolated=isolated,stage=stage,reason=reason)
+    return info,unresolved,running
+
+
+def _isolation(runtime,index,row,at,state):
+    if index and state.get("task")!=TASKS[index]:raise ValueError("wrong task")
+    record=state.get("current") or ({} if index else (state.get("rounds") or [{}])[-1])
+    slot=parse(row["window"]["start"])+EARLY
+    expected=("cycle-" if index else "sc37-")+slot.strftime("%Y%m%d-%H%M")
+    same=expected==record.get("run")
+    after=number(record.get("before",{}).get("seq" if index else "high")) if same else UNSEEN
+    info,total,running=_gate(runtime,index,after,at,slot-EARLY)
+    ret=row["retrieval"]
+    ret["unresolved"]=total
+    if running or ret["inflight"]==UNSEEN:ret["inflight"]=running
+    danger=(state.get("mode")=="stopped" or record.get("manual_stop") or record.get("pending")
+            or record.get("critical") or row["executor"]["manual_stop"] is True
+            or ret["inflight"] or ret["duplicate"] is True or row["phase"]=="active"
+            or record.get("phase") in ("stopped","cleared","collect")
+            or record.get("state") in ("stopped","collecting","cleared","recorded"))
+    # SC begin treats a closed failed slot as terminal, not as a write licence.
+    # Keep its failed phase and coverage unchanged. A prior critical reason is
+    # historical only after the runner cleared the active stop and closed it.
+    sc_closed_failure=False
+    if index==0 and record.get("state")=="failed":
+        metrics=record.get("metrics") or {}
+        if (state.get("stop") or state.get("fault_streak",0)>=3 or
+                any(metrics.get(k) for k in ("pending","uncertain","forbidden","orphan_budget",
+                                              "duplicate_requests","duplicate_alerts"))):
+            danger=True
+        sc_closed_failure=(record.get("outcome")=="failed" and record.get("ended")
+            and parse(record["started"])<=parse(record["ended"])<=at
+            and all(number(metrics.get(k))==0 for k in ("pending","uncertain","duplicate_requests","duplicate_alerts"))
+            and isinstance(metrics.get("runs"),list) and len(metrics["runs"])==1)
+    if record.get("phase")=="failed":
+        through=record.get("reconciled_through")
+        if (record.get("incomplete")!=["interrupted_before_write"] or not isinstance(through,str)
+                or not re.fullmatch(r"cycle-\d{8}-\d{4}",through) or through<record["run"]):
+            danger=True
+    if record.get("phase")=="failed" and not danger and record.get("reconciled_through")>expected:
+        danger=True
+    if info["blocking"] or danger:info["next_allowed"]=False
+    if row["business"]["notification"] in ("pending","uncertain"):
+        info.update(stage="delivery",reason="receipt_unknown",next_allowed=False)
+    if index!=5:
+        try:
+            with closing(open_readonly(runtime/"signals.sqlite3",LEDGER)) as db:
+                uncertain=db.execute("""SELECT a.state FROM alerts a JOIN evidence e ON a.evidence_id=e.id
+                    JOIN runs r ON r.id=e.first_run WHERE r.task=? AND a.state IN ('claimed','uncertain') LIMIT 1""",
+                    (TASKS[index],)).fetchone()
+            if uncertain:info.update(stage="delivery",reason="receipt_unknown",next_allowed=False)
+        except LOCAL_ERRORS:
+            return info
+    if info["next_allowed"] is False:return info
+    if info["reason"]=="restricted" or row["phase"]==UNSEEN or state.get("mode") not in ("trial","assessing","accepted"):
+        return info
+    previous=state.get("last_interruption") or {}
+    if (same and info["isolated"]==1 and total==1 and not info["blocking"] and info["reason"]=="none"
+            and info["received"]==UNSEEN and previous.get("local_issue")=="rejected_discovery_url"
+            and previous.get("reason")=="receipt" and record.get("phase")=="failed"
+            and previous.get("run")==expected and previous.get("through")==record.get("reconciled_through")):
+        info.update(stage="capture",reason="archive_error")
+    if sc_closed_failure or row["phase"] in ("closed","before_first","waiting") or (
+            record.get("phase") in ("failed","finished") or record.get("state") in ("done","partial")):
+        info["next_allowed"]=True
+    return info
+
+
+def export_v2(runtime,host,at=None):
+    at=(at or datetime.now(BEIJING)).astimezone(BEIJING).replace(microsecond=0)
+    states={}
+    packet=_export(runtime,host,at,states=states)
+    for i,row in enumerate(packet["records"]):
+        if row==missing(i):continue
+        try:
+            info=_isolation(runtime,i,row,at,states[i])
+        except LOCAL_ERRORS:
+            info=_unseen()
+        row["isolation"]=info
+    packet["version"]=V2
+    return packet

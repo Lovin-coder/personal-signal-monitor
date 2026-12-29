@@ -230,6 +230,11 @@ async function main(){
     for(const kind of ['detail','search','verify','connect','double','wrong','unknown'])
       await native(task,primary,backup,kind);
   }
+  if(process.argv.includes("--offline-reads")){
+    await staleInventory();
+    console.log("PASS synthetic read-only dual routes, affinity, timeouts, unknown and wrong note, no listener");
+    return;
+  }
   await local();
   await staleInventory();
   await contacts();

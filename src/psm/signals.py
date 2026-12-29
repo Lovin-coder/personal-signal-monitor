@@ -190,8 +190,22 @@ def observe(db, run_id, item, now, *, clear_deadline=False):
                   VALUES (?,?,?,'pending',?)""",(obj,eid,reason,now))
     return 1
 
-def ingest(db, scan, now):
+def ingest(db, scan, now, *, run=None, replay_time=False):
+    """Check the write authority here so library and CLI callers share the same gate."""
+    from . import scan_guard
     require(isinstance(scan,dict), "需要一次扫描记录")
+    task = field(scan,"task",True)
+    folder = scan_guard.location(db, task)
+    if folder is None:
+        require(run is None, "该台账或任务没有匹配的定时许可")
+        if not db.in_transaction and db.isolation_level is not None:
+            db.execute("BEGIN IMMEDIATE")
+        return _record_scan(db,scan,now)
+    require(not replay_time, "正式定时任务不接受 --at 回放时间")
+    return scan_guard.write_once(db,folder,task,run,scan,_record_scan)
+
+
+def _record_scan(db, scan, now):
     task, status = field(scan,"task",True), field(scan,"status",True)
     require(task in TASKS, "未知任务")
     require(status in {"ok","partial","failed"}, "status 应为 ok、partial 或 failed")
@@ -301,7 +315,9 @@ def main(argv=None):
     parser.add_argument("--db", type=Path, default=Path("runtime/signals.sqlite3"))
     parser.add_argument("--at", help="离线回放时间，默认当前北京时间")
     cmds = parser.add_subparsers(dest="action",required=True)
-    cmds.add_parser("ingest").add_argument("file",help="UTF-8 JSON 文件，- 表示标准输入")
+    ingest_cmd = cmds.add_parser("ingest")
+    ingest_cmd.add_argument("file",help="UTF-8 JSON 文件，- 表示标准输入")
+    ingest_cmd.add_argument("--run",help="受管入账须用本次 begin 返回的运行号")
     for name in ("pending","list","runs","history","deliveries"):
         report=cmds.add_parser(name)
         if name in ("pending","list"):
@@ -328,11 +344,11 @@ def main(argv=None):
             db.execute("PRAGMA foreign_keys=ON")
             db.executescript(SCHEMA)
             with db:
-                if args.action in ("claim","ack","uncertain","ingest","suppress"):
+                if args.action=="ingest":
+                    result = ingest(db,scan,now,run=args.run,replay_time=args.at is not None)
+                elif args.action in ("claim","ack","uncertain","suppress"):
                     db.execute("BEGIN IMMEDIATE")
-                    if args.action=="ingest":
-                        result = ingest(db,scan,now)
-                    elif args.action=="suppress":
+                    if args.action=="suppress":
                         result = suppress(db,args.id,args.basis,args.reference,now)
                     else:
                         result = delivery(db,args.action,args.id,getattr(args,"receipt",None),now)

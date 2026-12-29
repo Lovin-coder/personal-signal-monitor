@@ -47,10 +47,11 @@ async function exercise() {
       {title:"乙",content_text:"独立样本",create_time:0,edit_time:"2024-01-01T19:00:00Z"},
       {title:"丙",summary:"  ",contentText:"第二候选",publishTime:"2024-03-01",
         createTime:"2024-02-29T21:45:00+08:00", editTime:"2024-03-02T09:00:00+08:00"},
-      {title:"丁",create_time:"2024-02-31",edit_time:"private-fixture",date:"bad"},
+      {title:"丁",url:"https://example.org/d",create_time:"2024-02-31",edit_time:"private-fixture",date:"bad"},
       {title:"戊",summary:{nested:"private-fixture"},snippet:"备用摘要",date:"2024-08-23"},
       {title:"己",summary:"邮箱 sample@example.org 公开",create_time:"2024-01-01T03:00",edit_time:0,
-        id:Number.MAX_SAFE_INTEGER+10, url:"https://example.org/?signature=private-fixture"}
+        id:Number.MAX_SAFE_INTEGER+10},
+      {title:"rejected",summary:"do not forward",url:"https://example.org/?signature=private-fixture"}
     ]}}}),
     mcp__bailian_websearch__bailian_web_search:async()=>packet({status:200,request_id:"private-fixture",
       tools:[],pages:[{snippet:"可用短摘",title:"示例结果",url:"https://example.org/position",
@@ -79,6 +80,8 @@ async function exercise() {
     assert.equal(item.summary_truncated,true);
   }
   const site = await m.call("zhihu","zhihu_search",{query:"实习"});
+  assert.equal(site.status,"partial");
+  assert.equal(site.payload.items.length,6);
   const [a,b,c,d,e,f] = site.payload.items;
   assert.equal(a.id,id);
   assert.equal(a.summary,"内容");

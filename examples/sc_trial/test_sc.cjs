@@ -40,11 +40,17 @@ async function offlineTrial(){
    },
    async web__run(q){
      sent++;
+     if(q.search_query)return {content:[{type:'text',text:'bad (https://example.org/123456789012345678)\nHIDDEN\n'+'-'.repeat(36)+'\nGood (https://example.org/ok)\nsafe'}]};
      if(q.screenshot)return {content:[{type:"image",data:"iVBORw0KGgoAAAANSUhEUgAAAAwAAAASCAIAAADgy6hbAAAAGUlEQVR4nGP8//8/AyHARFDFqKJRRVRWBADyDwMhZO3C6QAAAABJRU5ErkJggg==",mimeType:"image/png"}]};
      const url=q.click?"https://example.org/detail":"https://example.org/main.pdf";
      return {content:[{type:"text",text:"公告 ("+url+")\n"+body+" 【2†原件】(https://example.org/detail)"}]};
    },
    async mcp__codex_apps__firecrawl_firecrawl_credit_usage(){return {structuredContent:{remainingCredits:4}}},
+   async mcp__codex_apps__firecrawl_firecrawl_search(){
+     sent++;
+     return {structuredContent:{data:{web:[{title:"bad",url:"https://example.org/123456789012345678",snippet:"HIDDEN"},
+       {title:"good",url:"https://example.org/ok",snippet:"safe"}]}}};
+   },
    async mcp__codex_apps__firecrawl_firecrawl_scrape(){
      sent++;
      return {structuredContent:{data:{markdown:body,metadata:{title:"材料"}}}};
@@ -68,7 +74,14 @@ async function offlineTrial(){
  await m.call("firecrawl","firecrawl_credit_usage",{});
  const doc=await ask({op:"document",value:"https://example.org/public.xlsx"});
  assert.equal(doc.same_response.matched,true);
- assert.equal(sent,6);
+ let callback=0;
+ for(const [provider,tool,params] of [["web","search",{search_query:[{q:"fixture"}]}],["firecrawl","firecrawl_search",{query:"public"}]]){
+   const result=await ask({op:"source",provider,tool,params,onLive:()=>callback++});
+   assert.equal(result.status,"partial");
+   assert.equal(result.total,1);
+   assert.equal(result.candidates[0].url,"https://example.org/ok");
+ }
+ assert.deepEqual([sent,callback],[8,0]);
  process.stdin.destroy();
 }
 (async()=>{

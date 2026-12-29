@@ -263,7 +263,11 @@ class WatchTests(unittest.TestCase):
     def test_missing_body_keeps_prior_revision_and_journals_visible_reply(self):
         self.resolve(self.read()["post"]["ticket"])
         self.move(2)
-        post=self.read(meta=False,comments=[dict(id="cid1",text="新消息",parent_id="root")])["post"]
+        response=self.read(meta=False,comments=[dict(id="cid1",text="新消息",parent_id="root")])
+        self.assertTrue(response["payload"]["partial"])
+        self.assertEqual(response["payload"]["coverage"]["unverified_parents"],1)
+        self.assertFalse(response["payload"]["coverage"]["complete"])
+        post=response["post"]
         self.assertEqual(post["kind"],"unavailable")
         entry=self.cli("show",post["ticket"])
         self.assertTrue(entry["detail"]["body_missing"])

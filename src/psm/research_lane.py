@@ -14,7 +14,9 @@ def archive(db, task, req):
     if task not in research_policy.TASKS:
         raise ValueError("unregistered task")
     store=EvidenceStore(db,task)
-    return store.put(req["id"],req["items"],req.get("comments",[]),kind=req["kind"],
+    from .receipt_counts import put_observed
+    scope=research_scope.resolve(task,req.get("scope"),req.get("announcement_gap"))
+    return put_observed(store,scope,req["id"],req["items"],req.get("comments",[]),kind=req["kind"],
                      partial=req.get("partial",False),tool_bytes=req.get("tool_bytes"),ticket=True,source_note=req.get("source_note"))
 
 
@@ -40,12 +42,21 @@ def public(db, task, op, value, fetch, *, scope=None, gap=None, trial=None):
             raise ValueError("invalid claim")
         if trial:
             trial.sync(cid,claimed=True)
-        data=retrieval.scoped_payload(task,fetch(provider,tool,params))
-        archive(trial.path if trial else db,task,dict(id=cid,items=data["items"],kind="web" if op in ("open","extract") else "search",
-                        partial=data.get("partial",False),tool_bytes=data.get("tool_bytes",len(encoded(data).encode()))))
-        end.update(status="partial" if data.get("partial") else "success",payload=data)
+        original=fetch(provider,tool,params)
+        data=retrieval.scoped_payload(task,original)
+        if op in ("find","tavily"):
+            from .retrieval_safe import filter_candidates
+            data,_=filter_candidates(task,provider,tool,data)
+            end["candidates"]=dict(received=original.get("candidates",{}).get("received",len(original["items"])),
+                                   accepted=len(data["items"]))
         if type(data.get("creditsUsed")) is int:
             end.update(unit="credits",units=data["creditsUsed"])
+        from .receipt_counts import LOCAL_WRITE
+        end["_write_witness"]=LOCAL_WRITE
+        archive(trial.path if trial else db,task,dict(id=cid,items=data["items"],kind="web" if op in ("open","extract") else "search",
+                        partial=data.get("partial",False),tool_bytes=data.get("tool_bytes",len(encoded(data).encode()))))
+        end.pop("_write_witness")
+        end.update(status="partial" if data.get("partial") else "success",payload=data)
     except Exception as exc:
         if getattr(exc,"kind",None) in retrieval.FAIL:
             end.update(status=exc.kind,error_code=getattr(exc,"code",None))

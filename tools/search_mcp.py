@@ -16,7 +16,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / 'src'))
 
 from psm import retrieval, search_budget
-from psm.retrieval_safe import clean_url
+from psm.retrieval_safe import clean_url, candidate_url
 from search_api import SearchFailure, baidu_fetch, baidu_search, tavily_allowance, tavily_extract, tavily_search
 from search_credentials import get
 
@@ -79,10 +79,11 @@ def rows(provider, tool, data, task, *, preserve=False):
     if not isinstance(found,list):
         raise SearchFailure('error','INVALID_RESPONSE')
     items=[]
-    for row in found:
+    for position,row in enumerate(found):
         if not isinstance(row,dict):
             continue
-        url=clean_url(row.get('url') or row.get('link'))
+        raw_url=row.get('url') or row.get('link')
+        url=(candidate_url(raw_url,task) if tool in ('baidu_web_search','tavily_search') else clean_url(raw_url))
         if not url or task in retrieval.ANNOUNCEMENT_TASKS and search_budget.community_url(url):
             continue
         title=row.get('title')
@@ -93,6 +94,7 @@ def rows(provider, tool, data, task, *, preserve=False):
         published=next((row.get(k) for k in ('published_at','published_date','publish_time','date')
                         if isinstance(row.get(k),(str,int))),None)
         item={'url':url,'title':title if isinstance(title,str) else '', 'summary':text}
+        if preserve and tool in ('baidu_web_search','tavily_search'):item['position']=position
         if not preserve:
             item['title']=item['title'][:400]
             item['summary']=text[:60000 if tool in ('tavily_extract','baidu_web_fetch') else 12000]
@@ -106,6 +108,9 @@ def rows(provider, tool, data, task, *, preserve=False):
         partial = partial or len(found)!=len(items) or any(
             row.get("truncated") or row.get("has_more") for row in found if isinstance(row,dict))
     result={'items':items,'partial':partial}
+    if tool in ('baidu_web_search','tavily_search'):
+        result['partial'] |= len(found)!=len(items)
+        if preserve:result['candidates']=dict(received=len(found),accepted=len(items))
     used=data.get('usage')
     if isinstance(used,dict) and type(used.get('credits')) is int and used['credits']>=0:
         result['creditsUsed']=used['credits']
