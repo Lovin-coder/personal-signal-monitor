@@ -15,6 +15,9 @@ CRITERIA={
     WINTER:{"terms","housing","channel","watch","review"},
     PREP:{"public_only","source","uncertainty"},
 }
+# Only explicitly reported event checks may be unknown on a verified empty round.
+EMPTY_CHECKS={SOE:{"review"},FIT:{"review"},BANK:{"watch"},WINTER:{"watch","review"},
+              PREP:{"public_only","uncertainty"}}
 FAILURES={"privacy","wrong_object","wrong_entry","wrong_fact","critical_gap","duplicate",
           "permission","budget","receipt","lost_review","availability","write_uncertain"}
 
@@ -84,9 +87,25 @@ def finish(s,run,report,metrics):
     outcome=report["outcome"]
     recorded=metrics.get("scan_status")
     if task!=PREP and recorded is not None and recorded!=outcome:
-        r["reported_outcome"]=outcome
         outcome="failed" if "failed" in (outcome,recorded) else "partial"
-    r.update(phase="finished",outcome=outcome,metrics=metrics,checks=checks)
+    from .periodic_coverage import assess
+    facts=metrics.get("coverage_facts")
+    if facts is not None:
+        incomplete=assess(metrics,checks,allowed,has_output=bool(metrics["new_items"] or metrics.get("has_hits")),
+                          empty_checks=EMPTY_CHECKS[task])
+        if facts["empty"] and not incomplete:
+            r["not_applicable"]=sorted(k for k in allowed if checks[k]=="unknown")
+    else:
+        incomplete=["check_gap"] if "gap" in checks.values() else []
+        if "pass" not in checks.values():incomplete.append("unchecked")
+        if not metrics.get("captured"):incomplete.append("no_observation")
+        if task in (BANK,WINTER) and not metrics.get("details"):incomplete.append("missing_detail")
+        if task in (SOE,FIT) and not metrics.get("web_bodies"):incomplete.append("missing_original")
+        if task==PREP and not (metrics.get("web_bodies") or metrics.get("details")):
+            incomplete.append("missing_original")
+    if outcome=="ok" and incomplete:outcome="partial"
+    r.update(phase="finished",reported_outcome=report["outcome"],outcome=outcome,
+             metrics=metrics,checks=checks,incomplete=incomplete)
     if "fail" in checks.values():return stop(s,"critical_gap")
     if metrics["duplicates"]:return stop(s,"duplicate")
     if metrics["unresolved"]:return stop(s,"receipt")
@@ -96,6 +115,7 @@ def finish(s,run,report,metrics):
     s["failures"]=s.get("failures",0)+1 if zero else 0
     if s["failures"]>=3:return stop(s,"availability")
     if s["mode"]=="accepted":return "LONG_TERM"
+    if facts is not None and not facts["fresh_required"]:return "INSUFFICIENT"
     if outcome!="ok" or "gap" in checks.values() or not metrics["captured"]:
         return "INSUFFICIENT"
     if task in (SOE,FIT) and not metrics["web_bodies"]:return "INSUFFICIENT"

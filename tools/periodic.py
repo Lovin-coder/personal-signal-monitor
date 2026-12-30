@@ -12,7 +12,7 @@ import tempfile
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"src"))
-from psm import periodic_run as run, scan_guard
+from psm import periodic_run as run, scan_guard, periodic_coverage
 from psm.signals import require,CST
 
 def read(path):
@@ -44,32 +44,27 @@ def snapshot(rt,task):
                 JOIN runs r ON r.id=e.first_run WHERE r.task=? AND a.state IN ('claimed','uncertain')""",(task,)).fetchone()[0]
     return dict(seq=seq,last=row,pending=[sha256(t.encode()).hexdigest() for t in pending],uncertain=uncertain)
 
-def metrics(rt,task,before):
+def metrics(rt,task,before,key=None,*,coverage=True):
     with closing(ro(rt/"retrieval.sqlite3")) as c:
         rows=c.execute("""SELECT c.*,p.run_key FROM calls c LEFT JOIN research_receipts p ON c.id=p.call_id
                           WHERE c.task=? AND c.rowid>?""",(task,before["seq"])).fetchall() if c.execute(
             "SELECT 1 FROM sqlite_master WHERE name='research_receipts'").fetchone() else [
             dict(r,run_key=None) for r in c.execute("SELECT * FROM calls WHERE task=? AND rowid>?",(task,before["seq"]))]
-        docs=[]
-        if c.execute("SELECT 1 FROM sqlite_master WHERE name='ev_versions'").fetchone():
-            docs=c.execute("""SELECT DISTINCT v.eid,json_extract(v.document,'$.coverage.kind') kind,
-                              json_extract(v.document,'$.coverage.partial') partial,
-                              json_extract(v.document,'$.coverage.body_available') body
-                 FROM ev_versions v JOIN ev_calls e ON v.eid=e.eid AND e.scope=v.scope
-                 JOIN calls c ON e.call_id=c.id JOIN research_receipts r ON c.id=r.call_id
-                 WHERE v.scope=? AND c.task=? AND c.rowid>? AND c.status='success'""",(task,task,before["seq"])).fetchall()
+        evidence=periodic_coverage.summarize(c,c,task,before["seq"],key) if coverage else {}
     live=[r for r in rows if r["status"] not in ("blocked","busy","cache","stale")]
-    scans,added,scan_status=0,0,None
+    scans,added,scan_status,has_hits=0,0,None,False
     if task!=run.PREP:
         with closing(ro(rt/"signals.sqlite3")) as c:
             scans,added,scan_status=c.execute("SELECT count(*),coalesce(sum(new_items),0),"
                                  "CASE WHEN count(*)=1 THEN min(status) END FROM runs WHERE task=? AND id>?",
                                  (task,before["last"])).fetchone()
-    return dict(calls=len(rows),attempts=len(live),bound=sum(bool(r["run_key"]) for r in rows),
-        cached=sum(r["status"]=="cache" for r in rows),captured=len(docs),
-        details=sum(r["kind"]=="detail" and not r["partial"] for r in docs),
-        web_bodies=sum(r["kind"]=="web" and not r["partial"] and r["body"]==1 for r in docs),
-        usable=sum(r["status"] in ("success","cache") for r in rows),scans=scans,new_items=added,scan_status=scan_status,
+            if scans and evidence.get('coverage_facts',{}).get('empty'):
+                has_hits=bool(c.execute("""SELECT 1 FROM hits h JOIN runs r ON r.id=h.run_id
+                    WHERE r.task=? AND r.id>? LIMIT 1""",(task,before["last"])).fetchone())
+    usable=sum(r["status"] in ("success","cache") for r in rows)+evidence.get("coverage_facts",{}).get("usable_partial",0)
+    return dict(calls=len(rows),attempts=len(live),has_hits=has_hits,bound=sum(bool(r["run_key"]) for r in rows),
+        cached=sum(r["status"]=="cache" for r in rows),**evidence,
+        usable=usable,scans=scans,new_items=added,scan_status=scan_status,
         unresolved=sum(r["status"] in ("unknown","running") for r in rows),
         duplicates=len(live)-len({r["cache_key"] for r in live}),
         violations=sum(r["provider"] in ("xhs","zhihu") and task in (run.SOE,run.FIT) for r in rows))
@@ -108,7 +103,7 @@ def command(rt,home,task,op,key=None,report=None,now=None):
                         else:action=run.stop(s,"write_uncertain")
         else:
             require(s["current"]["run"]==slot and s["mode"]!="stopped","old window")
-            m=metrics(rt,task,s["current"]["before"])
+            m=metrics(rt,task,s["current"]["before"],slot,coverage=op=="finish")
             if op=="stop":action=run.stop(s,report)
             elif unresolved or base["uncertain"] or m["unresolved"]:action=run.stop(s,"receipt")
             elif m["violations"]:action=run.stop(s,"permission")

@@ -301,15 +301,23 @@ def finish(s,run,outcome):
     elif results[0]["status"]!=outcome:crit.append("receipt")
     if r.get("pending"):crit.append("receipt")
     if crit:return stop(s,r,crit)
-    incomplete=[]
+    from contextlib import nullcontext
+    from psm.periodic_coverage import summarize,assess as assess_coverage
+    with ro(GATE) as gate, (ro(ARCHIVE) if ARCHIVE.is_file() else nullcontext()) as archive:
+        r["metrics"].update(summarize(gate,archive,TASK,r["before"]["high"],run))
+    facts=r["metrics"]["coverage_facts"]
+    incomplete=assess_coverage(r["metrics"],r["checks"],set(),
+        has_output=bool(results[0]["new_items"] or results[0]["alerts"] or r["observations"]["jobs"]))
     if outcome!="ok":incomplete.append("scan_"+outcome)
     if set(r["coverage"])!=CITIES:incomplete.append("coverage")
     if r["gaps"] or "gap" in r["checks"].values():incomplete.append("open_gaps")
     if any(v is None for v in r["observations"].values()):incomplete.append("unknown_metrics")
-    if s["mode"]!="accepted" and not r["bound_results"]:incomplete.append("no_trial_sample")
+    if s["mode"]!="accepted" and (not r["bound_results"] or not facts["fresh_required"]):
+        incomplete.append("no_trial_sample")
     if not r["metrics"]["attempts"] and not r["metrics"]["statuses"].get("cache"):incomplete.append("no_observation")
     state="failed" if outcome=="failed" else ("partial" if incomplete else "done")
-    r.update(state=state,incomplete=incomplete,outcome=outcome,ended=stamp(now()))
+    r.update(state=state,incomplete=incomplete,reported_outcome=outcome,
+             outcome="partial" if state=="partial" else outcome,ended=stamp(now()))
     r["no_progress"]=bool(outcome=="failed" and not r["usable"] and not results[0]["new_items"]
                 and not results[0]["alerts"] and not r["observations"]["checked"] and not r["observations"]["cited"])
     s["fault_streak"]=s.get("fault_streak",0)+1 if r["no_progress"] else 0

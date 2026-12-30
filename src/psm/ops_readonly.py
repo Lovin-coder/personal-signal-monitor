@@ -229,7 +229,9 @@ def progress(row, record, index):
             business["notification"] = "uncertain"
         elif number(metrics.get("pending")) not in (0, UNSEEN):
             business["notification"] = "pending"
-        if number(record.get("matched")) not in (UNSEEN,0):
+        if "coverage_facts" in metrics:
+            row["evidence"]["items"] = number(metrics.get("captured"))
+        elif number(record.get("matched")) not in (UNSEEN,0):
             row["evidence"]["items"] = record["matched"]
         if number(metrics.get("duplicate_alerts")) not in (0, UNSEEN):
             duplicate = 1
@@ -282,6 +284,14 @@ def complete_material(index, record):
                 and number(obs.get("jobs")) != UNSEEN and obs["jobs"] == number(obs.get("checked"))
                 and number(obs.get("fields")) != UNSEEN and obs["fields"] == number(obs.get("cited"))
                 and number(record.get("bound_results")) not in (0,UNSEEN))
+    facts=metrics.get("coverage_facts",{})
+    if (facts.get("empty") is True and not facts.get("gaps") and facts.get("received")==0
+            and number(facts.get("searches")) not in (0,UNSEEN) and metrics.get("new_items")==0
+            and number(metrics.get("scans"))==int(index!=5)
+            and not metrics.get("has_hits") and "pass" in checks.values()
+            and all(checks.get(k)=="pass" or (checks.get(k)=="unknown" and k in record.get("not_applicable",[]))
+                    for k in REQUIRED_CHECKS[index])):
+        return True
     kinds = {1: ("web_bodies",), 2: ("web_bodies",), 3: ("details",),
              4: ("details",), 5: ("web_bodies","details")}
     return (all(checks.get(k)=="pass" for k in REQUIRED_CHECKS[index])
@@ -394,7 +404,7 @@ def supplement(runtime,index,row,record,slot,at):
     if index!=5 and low!=UNSEEN:
         try:
             return ledger_status(runtime/"signals.sqlite3",index,low,slot-EARLY,at,row,
-                                 record.get("outcome")=="ok" and not record.get("manual_stop"))
+                                 record.get("reported_outcome",record.get("outcome"))=="ok" and not record.get("manual_stop"))
         except LOCAL_ERRORS:
             pass
 

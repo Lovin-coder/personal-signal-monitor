@@ -89,6 +89,27 @@ class TrialTest(unittest.TestCase):
         self.assertEqual(self.start()["action"],"LONG_TERM")
         self.assertEqual(self.start()["action"],"RESUME")
         self.assertEqual(self.attempts,6)
+    def test_search_success_is_not_a_verified_sc_original(self):
+        for mode in ("trial","accepted"):
+            if mode=="accepted":
+                with t.edit() as state:state.update(mode="accepted",accepted_at=t.stamp(self.slot))
+            run=self.start()["run"]
+            self.assertEqual(self.ask(run,"find","sample-"+mode)["status"],"success")
+            with t.edit() as state:self.assertEqual(t.prewrite(state,run,human())["action"],"ONE_SCAN")
+            with closing(sqlite3.connect(t.LEDGER)) as db,db:
+                db.row_factory=sqlite3.Row
+                t.signals.ingest(db,dict(task=t.TASK,status="ok",items=[]),t.stamp(t.now()))
+            with t.edit() as state:self.assertEqual(t.postwrite(state,run)["action"],"CHECK_DELIVERY_ONCE")
+            with t.edit() as state:view=t.finish(state,run,"ok")
+            r=t.last(t.read(t.STATE))
+            self.assertEqual((view["qualified"],view["mode"]),(0,mode))
+            self.assertEqual((r["state"],r["outcome"],r["reported_outcome"]),("partial","partial","ok"))
+            self.assertEqual(r["metrics"]["runs"][0]["status"],"ok")
+            self.assertEqual((r["metrics"]["captured"],r["metrics"]["web_bodies"]),(1,0))
+            self.assertIn("missing_original",r["incomplete"])
+            self.assertEqual(self.start()["action"],"SKIP")
+            self.advance()
+
     def test_no_update_complete_rounds(self):
         for n in range(5):
             self.assertEqual(self.scan()["qualified"],n+1)
